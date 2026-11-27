@@ -6,10 +6,11 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import BigInteger, cast, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import PortalSession, User
+from app.identity import TELEGRAM
+from app.models import AllowlistEntry, LoginIdentity, PortalSession, User
 
 
 @dataclass(frozen=True)
@@ -46,10 +47,21 @@ async def start_session(db: AsyncSession, *, user_id: uuid.UUID, lifetime: timed
 
 
 async def find_session(db: AsyncSession, token: str) -> Session | None:
+    """The live session for this token. A session ends when it expires, on logout, or
+    when its operator is taken off the allowlist."""
     row = (
         await db.execute(
             select(PortalSession.user_id, PortalSession.csrf_token, User.display_name)
             .join(User, User.id == PortalSession.user_id)
+            .join(
+                LoginIdentity,
+                (LoginIdentity.user_id == PortalSession.user_id)
+                & (LoginIdentity.provider == TELEGRAM),
+            )
+            .join(
+                AllowlistEntry,
+                AllowlistEntry.telegram_user_id == cast(LoginIdentity.provider_user_id, BigInteger),
+            )
             .where(
                 PortalSession.token_hash == _hash(token),
                 PortalSession.expires_at > datetime.now(UTC),

@@ -11,7 +11,7 @@ from alembic.config import Config
 from fastapi import FastAPI
 
 from app.config import Settings, libpq_url, sqlalchemy_url
-from app.identity import allowlist_telegram_user
+from app.identity import allowlist_telegram_user, remove_from_allowlist
 from app.main import create_app
 from tests.fake_telegram import FakeTelegram
 from tests.telegram_login import signed_login
@@ -128,6 +128,17 @@ def allowlist(app: FastAPI) -> Allowlist:
             await allowlist_telegram_user(session, telegram_user_id)
 
     return _allowlist
+
+
+@pytest.fixture
+def remove_allowlisted(app: FastAPI) -> Allowlist:
+    """Take a Telegram user off the allowlist."""
+
+    async def _remove(telegram_user_id: int) -> None:
+        async with app.state.sessionmaker() as session:
+            await remove_from_allowlist(session, telegram_user_id)
+
+    return _remove
 
 
 PortalLogin = Callable[..., Awaitable[httpx.Response]]

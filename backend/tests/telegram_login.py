@@ -19,6 +19,7 @@ def signed_login(
     last_name: str | None = None,
     username: str | None = None,
     auth_date: int | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     data: dict[str, Any] = {
         "id": telegram_user_id,
@@ -29,6 +30,7 @@ def signed_login(
         data["last_name"] = last_name
     if username is not None:
         data["username"] = username
+    data.update(extra or {})
     check_string = "\n".join(f"{key}={data[key]}" for key in sorted(data))
     secret = hashlib.sha256(bot_token.encode()).digest()
     data["hash"] = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()

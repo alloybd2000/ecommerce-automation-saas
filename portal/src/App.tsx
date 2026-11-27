@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, type Operator, type TelegramLoginData } from "./api";
+import { ApiError, api, type Me, type TelegramLoginData } from "./api";
 import { TelegramLoginButton } from "./TelegramLoginButton";
 
 type State =
   | { kind: "loading" }
   | { kind: "logged-out"; botUsername: string; error?: string }
-  | { kind: "logged-in"; operator: Operator };
+  | { kind: "logged-in"; me: Me; error?: string };
 
 function loginError(error: unknown): string {
   if (error instanceof ApiError && error.status === 403) {
@@ -28,7 +28,7 @@ export function App() {
   useEffect(() => {
     api
       .me()
-      .then((operator) => setState({ kind: "logged-in", operator }))
+      .then((me) => setState({ kind: "logged-in", me }))
       .catch(() => showLogin());
   }, [showLogin]);
 
@@ -36,14 +36,20 @@ export function App() {
     (data: TelegramLoginData) => {
       api
         .logIn(data)
-        .then((operator) => setState({ kind: "logged-in", operator }))
+        .then((me) => setState({ kind: "logged-in", me }))
         .catch((error) => showLogin(loginError(error)));
     },
     [showLogin],
   );
 
-  const logOut = async (operator: Operator) => {
-    await api.logOut(operator.csrf_token);
+  const logOut = async (me: Me) => {
+    try {
+      await api.logOut(me.csrf_token);
+    } catch {
+      // Still logged in: say so rather than pretending the logout worked.
+      setState({ kind: "logged-in", me, error: "Logging out failed. Please try again." });
+      return;
+    }
     await showLogin();
   };
 
@@ -73,11 +79,16 @@ export function App() {
         {state.kind === "logged-in" && (
           <div className="mt-6 space-y-4">
             <p>
-              Logged in as <span className="font-medium">{state.operator.display_name}</span>
+              Logged in as <span className="font-medium">{state.me.display_name}</span>
             </p>
+            {state.error && (
+              <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
+                {state.error}
+              </p>
+            )}
             <button
               type="button"
-              onClick={() => logOut(state.operator)}
+              onClick={() => logOut(state.me)}
               className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700"
             >
               Log out

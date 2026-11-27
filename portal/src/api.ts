@@ -1,7 +1,8 @@
 // The portal API, on the portal's own origin (/api). The session is an HTTP-only
 // cookie the browser sends automatically; state-changing calls also send the CSRF token.
 
-export type Operator = {
+/** The logged-in operator and this session's CSRF token. */
+export type Me = {
   id: string;
   display_name: string;
   csrf_token: string;
@@ -30,10 +31,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   config: () => request<{ telegram_bot_username: string }>("/api/auth/config"),
 
-  me: () => request<Operator>("/api/me"),
+  me: () => request<Me>("/api/me"),
 
   logIn: (data: TelegramLoginData) =>
-    request<Operator>("/api/auth/telegram", {
+    request<Me>("/api/auth/telegram", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(data),

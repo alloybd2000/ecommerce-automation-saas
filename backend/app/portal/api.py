@@ -13,6 +13,13 @@ from app.portal.sessions import Session, end_session, find_session, start_sessio
 router = APIRouter(prefix="/api")
 
 SESSION_COOKIE = "session"
+# The session cookie's attributes; setting and deleting it must use the same ones.
+_COOKIE_ATTRIBUTES: dict[str, Any] = {
+    "path": "/",
+    "httponly": True,
+    "secure": True,
+    "samesite": "lax",
+}
 
 
 async def _db(request: Request) -> Any:
@@ -41,9 +48,13 @@ async def csrf_protected_session(
 ) -> Session:
     """For state-changing requests: the session's CSRF token must come back in a header,
     which a cross-site form or link cannot set."""
+    _check_csrf(session, csrf_token)
+    return session
+
+
+def _check_csrf(session: Session, csrf_token: str | None) -> None:
     if csrf_token is None or not hmac.compare_digest(csrf_token, session.csrf_token):
         raise HTTPException(status_code=403, detail="Missing or invalid CSRF token")
-    return session
 
 
 CsrfProtectedSession = Annotated[Session, Depends(csrf_protected_session)]
@@ -83,10 +94,7 @@ async def log_in_with_telegram(
         SESSION_COOKIE,
         new.token,
         max_age=int(lifetime.total_seconds()),
-        httponly=True,
-        secure=True,
-        samesite="lax",
-        path="/",
+        **_COOKIE_ATTRIBUTES,
     )
     return _operator(new.session)
 
@@ -95,11 +103,16 @@ async def log_in_with_telegram(
 async def log_out(
     response: Response,
     db: Db,
-    _: CsrfProtectedSession,
-    token: Annotated[str, Cookie(alias=SESSION_COOKIE)],
+    token: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
+    csrf_token: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
 ) -> None:
-    await end_session(db, token)
-    response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=True, samesite="lax")
+    """End the session and clear the cookie. A live session needs its CSRF token; a
+    session that already ended (expired, logged out elsewhere) just has its cookie cleared."""
+    session = await find_session(db, token) if token else None
+    if session is not None:
+        _check_csrf(session, csrf_token)
+        await end_session(db, token or "")
+    response.delete_cookie(SESSION_COOKIE, **_COOKIE_ATTRIBUTES)
 
 
 @router.get("/me")

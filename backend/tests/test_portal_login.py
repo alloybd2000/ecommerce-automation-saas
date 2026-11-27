@@ -4,6 +4,7 @@ import time
 import httpx
 
 from app.config import Settings
+from app.identity import allowlist_telegram_user
 from app.main import create_app
 from tests.conftest import (
     BOT_TOKEN,
@@ -197,3 +198,87 @@ async def test_portal_learns_which_bot_to_log_in_with(
             response = await client.get("/api/auth/config")
 
     assert response.json() == {"telegram_bot_username": "deals_test_bot"}
+
+
+async def test_login_signed_exactly_as_telegram_signs_it_is_accepted(
+    settings: Settings, fake_telegram: FakeTelegram
+) -> None:
+    # Signed independently with openssl (not this codebase), for bot token
+    # "123456:TEST-TOKEN" and the check string
+    # "auth_date=1700000000\nfirst_name=Rahim\nid=111111\nusername=rahim_deals".
+    # auth_date is old, so this app accepts old logins.
+    app = create_app(settings.model_copy(update={"telegram_login_max_age_seconds": 10**10}))
+    async with app.router.lifespan_context(app):
+        async with app.state.sessionmaker() as session:
+            await allowlist_telegram_user(session, OPERATOR_TELEGRAM_ID)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="https://app.test") as client:
+            login = await client.post(
+                "/api/auth/telegram",
+                json={
+                    "id": 111111,
+                    "first_name": "Rahim",
+                    "username": "rahim_deals",
+                    "auth_date": 1700000000,
+                    "hash": "02821e396663ec639787a5375cae26ae4a67bcb10809e0d9146c3a4111b073c0",
+                },
+            )
+
+    assert login.status_code == 200
+    assert login.json()["display_name"] == "Rahim"
+
+
+async def test_login_data_with_values_telegram_never_sends_is_refused(
+    allowlist: Allowlist, portal_login: PortalLogin
+) -> None:
+    # Telegram's fields are strings and integers; anything else cannot be checked
+    # against Telegram's own text form of the data.
+    await allowlist(OPERATOR_TELEGRAM_ID)
+
+    login = await portal_login(OPERATOR_TELEGRAM_ID, extra={"is_premium": True})
+
+    assert login.status_code == 401
+
+
+async def test_taking_an_operator_off_the_allowlist_ends_their_portal_session(
+    allowlist: Allowlist,
+    remove_allowlisted: Allowlist,
+    portal_login: PortalLogin,
+    client: httpx.AsyncClient,
+) -> None:
+    await allowlist(OPERATOR_TELEGRAM_ID)
+    await portal_login(OPERATOR_TELEGRAM_ID)
+
+    await remove_allowlisted(OPERATOR_TELEGRAM_ID)
+    me = await client.get("/api/me")
+
+    assert me.status_code == 401
+
+
+async def test_logout_with_a_session_that_has_already_ended_still_clears_the_cookie(
+    allowlist: Allowlist, portal_login: PortalLogin, client: httpx.AsyncClient
+) -> None:
+    await allowlist(OPERATOR_TELEGRAM_ID)
+    login = await portal_login(OPERATOR_TELEGRAM_ID)
+    old_cookie = client.cookies["session"]
+    csrf = login.json()["csrf_token"]
+    await client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf})
+
+    client.cookies.set("session", old_cookie)
+    again = await client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf})
+
+    assert again.status_code == 204
+    assert "session=" in again.headers["set-cookie"]
+    assert "max-age=0" in again.headers["set-cookie"].lower()
+
+
+async def test_a_new_telegram_name_shows_up_on_the_next_login(
+    allowlist: Allowlist, portal_login: PortalLogin, client: httpx.AsyncClient
+) -> None:
+    await allowlist(OPERATOR_TELEGRAM_ID)
+
+    await portal_login(OPERATOR_TELEGRAM_ID, first_name="Rahim")
+    await portal_login(OPERATOR_TELEGRAM_ID, first_name="Rahim", last_name="Deals")
+    me = await client.get("/api/me")
+
+    assert me.json()["display_name"] == "Rahim Deals"

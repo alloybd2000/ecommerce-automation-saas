@@ -7,7 +7,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,6 +53,13 @@ def verify_telegram_login(
     if not isinstance(received_hash, str):
         return None
     fields = {key: value for key, value in data.items() if key != "hash"}
+    # Telegram sends strings and integers only; any other JSON type has no agreed text
+    # form to check the hash against (bool is excluded explicitly: it is an int in Python).
+    if not all(
+        isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
+        for value in fields.values()
+    ):
+        return None
     check_string = "\n".join(f"{key}={fields[key]}" for key in sorted(fields))
     secret = hashlib.sha256(bot_token.encode()).digest()
     expected_hash = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
@@ -81,6 +88,15 @@ async def allowlist_telegram_user(session: AsyncSession, telegram_user_id: int) 
     await session.commit()
 
 
+async def remove_from_allowlist(session: AsyncSession, telegram_user_id: int) -> None:
+    """Stop a Telegram account from using the product: its portal sessions stop working
+    and the bot ignores it. Its data is kept."""
+    await session.execute(
+        delete(AllowlistEntry).where(AllowlistEntry.telegram_user_id == telegram_user_id)
+    )
+    await session.commit()
+
+
 async def log_in(session: AsyncSession, login: TelegramLogin) -> uuid.UUID | None:
     """The operator this login belongs to, created on their first login. None if the
     Telegram account is not allowlisted (new or returning)."""
@@ -93,6 +109,11 @@ async def log_in(session: AsyncSession, login: TelegramLogin) -> uuid.UUID | Non
         return None
     existing = await session.scalar(_telegram_identity(login.telegram_user_id))
     if existing is not None:
+        # Keep the name in step with the operator's Telegram profile.
+        await session.execute(
+            update(User).where(User.id == existing).values(display_name=login.display_name)
+        )
+        await session.commit()
         return existing
     user = User(display_name=login.display_name)
     session.add(user)

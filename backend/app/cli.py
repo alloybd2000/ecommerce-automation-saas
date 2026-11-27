@@ -1,6 +1,7 @@
 """Operational commands.
 
 python -m app.cli allowlist --telegram-id 123456789   # then they log in to the portal
+    python -m app.cli allowlist --telegram-id 123456789 --remove
 python -m app.cli set-webhook --url https://<service>.onrender.com/telegram/webhook
 python -m app.cli check-listen-notify
 """
@@ -14,17 +15,26 @@ import psycopg
 
 from app.config import Settings
 from app.db import create_engine, create_sessionmaker
-from app.identity import allowlist_telegram_user
+from app.identity import allowlist_telegram_user, remove_from_allowlist
 from app.telegram.client import TelegramClient
 
 
-async def _allowlist(settings: Settings, telegram_id: int) -> None:
+async def _allowlist(settings: Settings, telegram_id: int, *, remove: bool) -> None:
     engine = create_engine(settings)
     try:
         async with create_sessionmaker(engine)() as session:
-            await allowlist_telegram_user(session, telegram_id)
+            if remove:
+                await remove_from_allowlist(session, telegram_id)
+            else:
+                await allowlist_telegram_user(session, telegram_id)
     finally:
         await engine.dispose()
+    if remove:
+        print(
+            f"Telegram user {telegram_id} is no longer allowlisted: their portal sessions "
+            "stop working and the bot ignores them. Their data is kept."
+        )
+        return
     print(
         f"Telegram user {telegram_id} is allowlisted. Their first portal login creates "
         "their operator account and links them to the bot."
@@ -84,6 +94,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     allow = commands.add_parser("allowlist", help="Allow a Telegram user to log in.")
     allow.add_argument("--telegram-id", type=int, required=True)
+    allow.add_argument("--remove", action="store_true", help="Take the user off the allowlist.")
     webhook = commands.add_parser("set-webhook", help="Point the bot's webhook at this service.")
     target = webhook.add_mutually_exclusive_group(required=True)
     target.add_argument("--url", help="Full webhook URL.")
@@ -98,7 +109,7 @@ def main() -> None:
     settings = Settings()
 
     if args.command == "allowlist":
-        asyncio.run(_allowlist(settings, args.telegram_id))
+        asyncio.run(_allowlist(settings, args.telegram_id, remove=args.remove))
     elif args.command == "set-webhook":
         url = args.url or asyncio.run(_ngrok_public_url(args.ngrok_api)) + WEBHOOK_PATH
         asyncio.run(_set_webhook(settings, url))
