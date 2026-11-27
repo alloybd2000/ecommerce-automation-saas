@@ -57,6 +57,9 @@ starts an ngrok tunnel to the backend and, once the tunnel is up, a one-shot
    queue's connection mode.
 
 Re-running step 3 re-registers the webhook, which is needed whenever the tunnel URL changes.
+After editing `.env`, use `docker compose --profile tunnel up -d` (it recreates containers
+whose settings changed). `docker compose restart` and Docker Desktop's start button reuse
+the old environment, so a newly added token is not seen.
 When done, `docker compose --profile tunnel stop ngrok`. Telegram retries the webhook and
 then gives up; point it elsewhere with `set-webhook --url …` (a bot has one webhook at a time).
 

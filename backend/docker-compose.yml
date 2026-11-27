@@ -58,7 +58,10 @@ services:
           echo "NGROK_AUTHTOKEN is not set. Add it to backend/.env (ngrok dashboard -> Your Authtoken)." >&2
           exit 1
         fi
-        exec ngrok http backend:8000 --log stdout
+        # The image's own config serves the agent API on 0.0.0.0:4040 (reachable from the
+        # host and from telegram-webhook). It must be passed explicitly because this
+        # entrypoint replaces the image's.
+        exec ngrok http backend:8000 --log stdout --config /var/lib/ngrok/ngrok.yml
     environment:
       NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
     ports:
@@ -67,8 +70,9 @@ services:
       backend:
         condition: service_healthy
     healthcheck:
-      # Healthy once the agent reports a public HTTPS URL.
-      test: ["CMD-SHELL", "wget -qO- http://localhost:4040/api/tunnels | grep -q '\"public_url\": *\"https://'"]
+      # Healthy once the agent reports a public HTTPS URL. 127.0.0.1, not localhost: in
+      # this image localhost resolves to ::1 first, and ngrok listens on IPv4 only.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4040/api/tunnels | grep -q '\"public_url\": *\"https://'"]
       interval: 2s
       timeout: 3s
       retries: 15
