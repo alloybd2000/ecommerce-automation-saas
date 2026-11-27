@@ -83,7 +83,7 @@ async def log_in_with_telegram(
         bot_token=settings.telegram_bot_token,
         max_age_seconds=settings.telegram_login_max_age_seconds,
     )
-    if login is None:
+    if login is None or not await identity.claim_login(db, login):
         raise HTTPException(status_code=401, detail="Telegram login could not be verified")
     user_id = await identity.log_in(db, login)
     if user_id is None:

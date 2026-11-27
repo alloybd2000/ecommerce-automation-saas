@@ -91,3 +91,13 @@ class PortalSession(Base):
     csrf_token: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class UsedTelegramLogin(Base):
+    """Login Widget data already used to log in, kept until it would expire anyway, so a
+    captured copy cannot open another session."""
+
+    __tablename__ = "used_telegram_logins"
+
+    hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

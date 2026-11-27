@@ -5,13 +5,14 @@ import hmac
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Select, delete, select, update
+from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AllowlistEntry, LoginIdentity, User
+from app.models import AllowlistEntry, LoginIdentity, UsedTelegramLogin, User
 
 TELEGRAM = "telegram"
 
@@ -38,6 +39,10 @@ class TelegramLogin:
 
     telegram_user_id: int
     display_name: str
+    # Identifies this particular login: Telegram's signature over the data.
+    hash: str
+    # When the data stops being fresh enough to log in with.
+    expires_at: datetime
 
 
 # Telegram's clock and ours may differ slightly; data from further in the future is refused.
@@ -77,7 +82,25 @@ def verify_telegram_login(
     return TelegramLogin(
         telegram_user_id=telegram_user_id,
         display_name=name or str(fields.get("username") or telegram_user_id),
+        hash=received_hash,
+        expires_at=datetime.fromtimestamp(auth_date + max_age_seconds, UTC),
     )
+
+
+async def claim_login(session: AsyncSession, login: TelegramLogin) -> bool:
+    """Use this login data once. False if it was already used (a replayed copy)."""
+    # Forget data that has expired anyway; it would be refused as stale.
+    await session.execute(
+        delete(UsedTelegramLogin).where(UsedTelegramLogin.expires_at < func.now())
+    )
+    claimed = await session.scalar(
+        insert(UsedTelegramLogin)
+        .values(hash=login.hash, expires_at=login.expires_at)
+        .on_conflict_do_nothing()
+        .returning(UsedTelegramLogin.hash)
+    )
+    await session.commit()
+    return claimed is not None
 
 
 async def allowlist_telegram_user(session: AsyncSession, telegram_user_id: int) -> None:

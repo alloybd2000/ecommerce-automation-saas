@@ -23,3 +23,5 @@
 - A forward after login came back as a preview (the portal login links the operator to the bot, ADR-0004).
 - The `add-operator` CLI command is now `allowlist`: the owner allowlists, and the first portal login creates the operator.
 - Not covered: expired-session cleanup (rows past `expires_at` are ignored but not deleted yet; a `/tick` job later).
+
+**2026-11-27 — review fixes (agent):** Taking an operator off the allowlist (`allowlist --remove`) ends their portal sessions. Login data must contain only strings and integers. A login signed independently with openssl pins the hash check to Telegram's algorithm. Login data is single-use: each hash is remembered until it would go stale, so a captured copy cannot open another session (`used_telegram_logins`). Logout always clears the cookie. The operator's name follows their Telegram profile.

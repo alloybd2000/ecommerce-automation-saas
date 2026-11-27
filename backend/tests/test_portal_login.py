@@ -2,6 +2,7 @@ import json
 import time
 
 import httpx
+from fastapi import FastAPI
 
 from app.config import Settings
 from app.identity import allowlist_telegram_user
@@ -100,7 +101,8 @@ async def test_logging_in_again_returns_the_same_operator(
     await allowlist(OPERATOR_TELEGRAM_ID)
 
     first = await portal_login(OPERATOR_TELEGRAM_ID)
-    second = await portal_login(OPERATOR_TELEGRAM_ID)
+    # A separate login a moment later: Telegram signs it with a later auth_date.
+    second = await portal_login(OPERATOR_TELEGRAM_ID, auth_date=int(time.time()) + 1)
 
     assert first.json()["id"] == second.json()["id"]
 
@@ -282,3 +284,20 @@ async def test_a_new_telegram_name_shows_up_on_the_next_login(
     me = await client.get("/api/me")
 
     assert me.json()["display_name"] == "Rahim Deals"
+
+
+async def test_the_same_login_data_cannot_be_used_twice(
+    app: FastAPI, allowlist: Allowlist, client: httpx.AsyncClient
+) -> None:
+    await allowlist(OPERATOR_TELEGRAM_ID)
+    data = signed_login(OPERATOR_TELEGRAM_ID, bot_token=BOT_TOKEN)
+    await client.post("/api/auth/telegram", json=data)
+
+    # Someone who captured the data replays it from another browser.
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="https://app.test") as attacker:
+        replay = await attacker.post("/api/auth/telegram", json=data)
+        attacker_me = await attacker.get("/api/me")
+
+    assert replay.status_code == 401
+    assert attacker_me.status_code == 401
