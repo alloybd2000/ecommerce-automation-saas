@@ -1,10 +1,15 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-class Settings(BaseSettings):
+class DatabaseSettings(BaseSettings):
+    """Just the database connection, for tools (migrations) that need nothing else."""
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str
+
+
+class Settings(DatabaseSettings):
     telegram_bot_token: str
     telegram_webhook_secret: str
     telegram_api_base: str = "https://api.telegram.org"

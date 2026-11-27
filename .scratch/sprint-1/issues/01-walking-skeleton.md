@@ -1,6 +1,6 @@
 # 01 — Walking skeleton: forward → echo preview
 
-**What to build:** An allowlisted operator forwards any post to the bot and gets back, in the operator chat, a copy of that post as a draft preview. A stranger who messages the bot gets nothing. This puts the backend service, Postgres, the job queue, the Telegram webhook, and the test harness in place, and deploys them.
+**What to build:** An allowlisted operator forwards any post to the bot and gets back, in the operator chat, a copy of that post as a draft preview. A stranger who messages the bot gets nothing. This puts the backend service, Postgres, the job queue, the Telegram webhook, and the test harness in place, verified locally against a real bot. Deployment is ticket 12.
 
 **Blocked by:** None — can start immediately.
 
@@ -13,7 +13,7 @@
 - [x] `/health` reports database reachability.
 - [x] Structured JSON logs carry the draft ID and operator ID.
 - [x] Test harness: drives the webhook with crafted updates, fakes the Telegram Bot API at the outbound HTTP layer, and uses a real Postgres. Scenarios: operator forward → preview sent; stranger → nothing sent; missing secret → refused.
-- [ ] Deployed to a Render free web service with Supabase Postgres. The connection mode is checked: `LISTEN/NOTIFY` works, or polling fallback is configured. The result is noted in the ticket.
+- [x] Verified locally, end to end, with a real Telegram bot (local Postgres, webhook reached through a tunnel, steps in `backend/README.md`): an operator forward comes back as a preview, a stranger gets nothing. The connection mode is checked locally: `LISTEN/NOTIFY` works, or polling fallback is configured. The result is noted in the ticket. (Deploying to Render + Supabase moved to ticket 12.)
 - [x] Jobs survive a restart (a queued job enqueued before a restart runs after it).
 
 ## Comments
@@ -26,4 +26,12 @@
 - Jobs retry only transient Telegram failures (network errors, 5xx with exponential backoff from `JOBS_RETRY_BASE_DELAY_SECONDS`, 429 after `retry_after`), up to 3 retries. Permanent errors (400/403) fail the job immediately; the draft then stays `converting`.
 - Jobs that were *running* when the process was killed are not recovered automatically (Procrastinate stalled-job recovery); queued jobs are.
 
-**Still open, needs a human (Render + Supabase accounts, git remote):** deploy per `backend/README.md` → "Deploying". Run `python -m app.cli check-listen-notify` against the Supabase session-pooler URL and record the result here: LISTEN/NOTIFY works → keep `JOBS_LISTEN_NOTIFY=true`; otherwise set it to `false` (polling every `JOBS_POLLING_INTERVAL_SECONDS`). Locally against Postgres 16, LISTEN/NOTIFY works.
+**2026-11-27 — scope change:** Deploying to Render + Supabase moved to ticket 12 (ready-for-human). This ticket now ends with a local end-to-end check against a real Telegram bot.
+
+**2026-11-27 — verified locally (operator + agent):** Real bot, local Postgres 16 (Docker), server on the host, webhook through an ngrok tunnel, following `backend/README.md` → "Running locally against a real Telegram bot".
+
+- The operator forwarded a text post → "forward recorded" then "preview sent" ~0.9 s later; both log lines carry the same `draft_id` and `operator_id`. The preview arrived in the operator chat.
+- Non-forward operator messages (`/start`) were ignored and logged as such.
+- Connection mode: `check-listen-notify` passes locally → `JOBS_LISTEN_NOTIFY=true`. Supabase is checked in ticket 12.
+- Not exercised live (covered by the automated tests only): a photo post, and a stranger messaging the bot.
+- Found and fixed during the run: `alembic upgrade head` did not read `.env`.

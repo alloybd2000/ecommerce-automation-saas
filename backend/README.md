@@ -13,6 +13,26 @@ cp .env.example .env                  # fill in the bot token and webhook secret
 .venv/bin/uvicorn app.asgi:app --reload
 ```
 
+## Running locally against a real Telegram bot
+
+Telegram only delivers webhooks to a public HTTPS URL, so the local server is exposed
+through a tunnel (ngrok here; any tunnel works).
+
+1. In Telegram, create a bot with @BotFather (`/newbot`) and put its token in `.env` as
+   `TELEGRAM_BOT_TOKEN`. Set `TELEGRAM_WEBHOOK_SECRET` to a random string
+   (`python -c "import secrets; print(secrets.token_urlsafe(32))"`).
+2. Find your Telegram user ID (e.g. message @userinfobot) and allowlist yourself:
+   `.venv/bin/python -m app.cli add-operator --telegram-id <id> --name "<name>"`.
+3. Start the server: `.venv/bin/uvicorn app.asgi:app --port 8000`.
+4. In another terminal: `ngrok http 8000`, and copy the `https://…` forwarding URL.
+5. `.venv/bin/python -m app.cli set-webhook --url https://<tunnel-host>/telegram/webhook`
+6. Forward any post (text or photo) to your bot: the preview comes back in the chat.
+   A message from another Telegram account gets no reply.
+7. `.venv/bin/python -m app.cli check-listen-notify` confirms the job queue's connection mode.
+
+When done, stop the tunnel. Telegram will retry the webhook and then give up; point it
+elsewhere with `set-webhook` again (a bot has one webhook at a time).
+
 ## Checks
 
 ```sh

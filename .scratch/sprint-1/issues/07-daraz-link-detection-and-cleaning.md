@@ -2,7 +2,7 @@
 
 **What to build:** When the operator forwards a post, the preview summary lists every Daraz link the system found (with product keys) and every other link. Short links are expanded and links back to the master channel are removed. Nothing is converted yet.
 
-**Blocked by:** 01 — Walking skeleton; 02 — Spike: Daraz link generator (for the real URL samples).
+**Blocked by:** 01 — Walking skeleton; 02 — Spike: Daraz link generator (for the real URL samples); 12 — Deploy to Render + Supabase.
 
 **Status:** ready-for-agent
 
