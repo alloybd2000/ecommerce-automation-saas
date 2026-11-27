@@ -5,15 +5,18 @@ worker (Procrastinate). See `docs/adr/` for why.
 
 ## Local development (Docker)
 
-Everything runs in Docker: Postgres, and the backend with live reload (the source is
-bind-mounted, so edits restart the server). Tests, mypy, ruff and the CLI run in the same
-container.
+Everything runs in Docker: Postgres, the backend with live reload (the source is
+bind-mounted, so edits restart the server), and the portal (`../portal`, Vite dev server
+with hot reload). Tests, mypy, ruff and the CLI run in the backend container.
 
 ```sh
-cp .env.example .env        # fill in TELEGRAM_BOT_TOKEN; set TELEGRAM_WEBHOOK_SECRET
-docker compose up -d --wait # Postgres + backend on http://localhost:8000 (migrations run on start)
+cp .env.example .env        # fill in TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_USERNAME; set TELEGRAM_WEBHOOK_SECRET
+docker compose up -d --wait # Postgres, backend on :8000 (migrations run on start), portal on :5173
 docker compose logs -f backend
 ```
+
+The portal and the API share one origin: the portal's dev server proxies `/api`,
+`/health` and `/telegram` to the backend, so the session cookie is first-party.
 
 | Task | Command |
 |---|---|
@@ -22,7 +25,8 @@ docker compose logs -f backend
 | Lint / format | `docker compose run --rm backend sh -c "ruff check . && ruff format --check ."` |
 | CLI | `docker compose exec backend python -m app.cli <command>` |
 | New migration | `docker compose exec backend alembic revision -m "<message>"` |
-| Rebuild after changing dependencies | `docker compose build backend` |
+| Portal typecheck / build | `docker compose exec portal npm run typecheck` / `npm run build` |
+| Rebuild after changing dependencies | `docker compose build backend` (or `portal`) |
 | Stop (keep data) / wipe data | `docker compose down` / `docker compose down -v` |
 
 Postgres data lives in the `pgdata` volume. The tests create and drop their own
@@ -35,9 +39,10 @@ ticket 12.
 
 ### Against a real Telegram bot
 
-Telegram only delivers webhooks to a public HTTPS URL. The compose `tunnel` profile
-starts an ngrok tunnel to the backend and, once the tunnel is up, a one-shot
-`telegram-webhook` service points the bot's webhook at it.
+Telegram only delivers webhooks to a public HTTPS URL, and its Login Widget only works on
+the domain registered for the bot. The compose `tunnel` profile starts an ngrok tunnel to
+the portal (which forwards the API and the webhook to the backend) and, once the tunnel is
+up, a one-shot `telegram-webhook` service points the bot's webhook at it.
 
 1. In Telegram, create a bot with @BotFather (`/newbot`) and put its token in `.env` as
    `TELEGRAM_BOT_TOKEN`. Set `TELEGRAM_WEBHOOK_SECRET` to a random string
@@ -50,10 +55,15 @@ starts an ngrok tunnel to the backend and, once the tunnel is up, a one-shot
    is also visible at http://localhost:4040. Without a token, `docker compose logs ngrok`
    says so and the webhook is left unchanged.
 4. Find your Telegram user ID (e.g. message @userinfobot) and allowlist yourself:
-   `docker compose exec backend python -m app.cli add-operator --telegram-id <id> --name "<name>"`
-5. Forward any post (text or photo) to your bot: the preview comes back in the chat.
-   A message from another Telegram account gets no reply.
-6. `docker compose exec backend python -m app.cli check-listen-notify` confirms the job
+   `docker compose exec backend python -m app.cli allowlist --telegram-id <id>`
+5. In @BotFather: `/setdomain` → your bot → the tunnel's host (e.g.
+   `something.ngrok-free.dev`, no `https://`). A bot has one login domain at a time.
+6. Open the tunnel URL, click **Log in with Telegram** and confirm in Telegram. Your first
+   login creates your operator account and links you to the bot; the portal shows your name.
+7. Forward any post (text or photo) to your bot: the preview comes back in the chat.
+   A message from another Telegram account gets no reply, and neither do forwards from an
+   allowlisted account that has never logged in.
+8. `docker compose exec backend python -m app.cli check-listen-notify` confirms the job
    queue's connection mode.
 
 Re-running step 3 re-registers the webhook, which is needed whenever the tunnel URL changes.
@@ -86,7 +96,7 @@ Postgres, and run the job worker until the queue is empty before asserting.
 ## Operations
 
 ```sh
-python -m app.cli add-operator --telegram-id <id> --name "<name>"   # allowlist an operator
+python -m app.cli allowlist --telegram-id <id>        # allow a Telegram account to log in
 python -m app.cli set-webhook --url https://<service>.onrender.com/telegram/webhook
 python -m app.cli check-listen-notify                                # LISTEN/NOTIFY or polling?
 ```
@@ -101,6 +111,6 @@ python -m app.cli check-listen-notify                                # LISTEN/NO
    `JOBS_POLLING_INTERVAL_SECONDS`).
 3. Render: New → Blueprint → this repo (`render.yaml`). Enter `DATABASE_URL` and
    `TELEGRAM_BOT_TOKEN`. `TELEGRAM_WEBHOOK_SECRET` is generated.
-4. Run `add-operator` for the operator's Telegram ID, then `set-webhook` with the Render URL
+4. Run `allowlist` for the operator's Telegram ID, then `set-webhook` with the Render URL
    (use the same `TELEGRAM_WEBHOOK_SECRET` locally as Render generated).
 5. Forward a post to the bot; the preview comes back in the operator chat.

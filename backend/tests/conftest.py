@@ -11,9 +11,10 @@ from alembic.config import Config
 from fastapi import FastAPI
 
 from app.config import Settings, libpq_url, sqlalchemy_url
-from app.identity import add_operator
+from app.identity import allowlist_telegram_user
 from app.main import create_app
 from tests.fake_telegram import FakeTelegram
+from tests.telegram_login import signed_login
 
 ADMIN_DATABASE_URL = os.environ.get(
     "TEST_ADMIN_DATABASE_URL", "postgresql://app:app@localhost:54329/app"
@@ -85,7 +86,8 @@ async def app(settings: Settings, fake_telegram: FakeTelegram) -> AsyncIterator[
 @pytest.fixture
 async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://app.test") as c:
+    # https, as in production, so the Secure session cookie is sent back.
+    async with httpx.AsyncClient(transport=transport, base_url="https://app.test") as c:
         yield c
 
 
@@ -114,9 +116,50 @@ def run_jobs(app: FastAPI) -> RunJobs:
     return _run
 
 
+Allowlist = Callable[[int], Awaitable[None]]
+
+
+@pytest.fixture
+def allowlist(app: FastAPI) -> Allowlist:
+    """Put a Telegram user on the allowlist (what the system owner does before sign-up opens)."""
+
+    async def _allowlist(telegram_user_id: int) -> None:
+        async with app.state.sessionmaker() as session:
+            await allowlist_telegram_user(session, telegram_user_id)
+
+    return _allowlist
+
+
+PortalLogin = Callable[..., Awaitable[httpx.Response]]
+
+
+@pytest.fixture
+def portal_login(client: httpx.AsyncClient) -> PortalLogin:
+    """Log in to the portal with Telegram Login Widget data signed by Telegram."""
+
+    async def _login(telegram_user_id: int, **fields: Any) -> httpx.Response:
+        return await client.post(
+            "/api/auth/telegram",
+            json=signed_login(telegram_user_id, bot_token=BOT_TOKEN, **fields),
+        )
+
+    return _login
+
+
+async def become_operator(app: FastAPI, telegram_user_id: int = OPERATOR_TELEGRAM_ID) -> None:
+    """How a real operator starts: the owner allowlists them, then they log in to the portal."""
+    async with app.state.sessionmaker() as session:
+        await allowlist_telegram_user(session, telegram_user_id)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="https://app.test") as portal:
+        response = await portal.post(
+            "/api/auth/telegram", json=signed_login(telegram_user_id, bot_token=BOT_TOKEN)
+        )
+        response.raise_for_status()
+
+
 @pytest.fixture
 async def operator(app: FastAPI) -> int:
-    """An allowlisted operator with a Telegram login identity. Returns their Telegram ID."""
-    async with app.state.sessionmaker() as session:
-        await add_operator(session, telegram_user_id=OPERATOR_TELEGRAM_ID, display_name="Op")
+    """An operator who has logged in to the portal once. Returns their Telegram ID."""
+    await become_operator(app)
     return OPERATOR_TELEGRAM_ID

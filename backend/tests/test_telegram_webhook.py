@@ -3,7 +3,6 @@ import asyncio
 import httpx
 
 from app.config import Settings
-from app.identity import add_operator
 from app.main import create_app
 from tests.conftest import (
     OPERATOR_TELEGRAM_ID,
@@ -11,6 +10,7 @@ from tests.conftest import (
     WEBHOOK_SECRET,
     RunJobs,
     Webhook,
+    become_operator,
 )
 from tests.fake_telegram import FakeTelegram
 from tests.updates import forwarded_post
@@ -116,8 +116,7 @@ async def test_new_forward_reusing_an_old_update_id_still_gets_a_preview(
     # come back on a genuinely new forward. The duplicate window here is shortened to 1 s.
     app = create_app(settings.model_copy(update={"telegram_update_dedup_window_seconds": 1}))
     async with app.router.lifespan_context(app):
-        async with app.state.sessionmaker() as session:
-            await add_operator(session, telegram_user_id=OPERATOR_TELEGRAM_ID, display_name="Op")
+        await become_operator(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://app.test") as client:
 

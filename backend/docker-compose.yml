@@ -1,6 +1,7 @@
 # Local development and testing. See README.md → "Docker".
 #
 #   docker compose up                      Postgres + backend (live reload) on :8000
+#                                          + portal (Vite, proxies /api to the backend) on :5173
 #   docker compose --profile tunnel up -d  … plus an ngrok tunnel, with the bot's webhook
 #                                          pointed at it (needs NGROK_AUTHTOKEN in .env)
 #   docker compose run --rm backend pytest tests, mypy, ruff, the CLI: same pattern
@@ -47,7 +48,30 @@ services:
       retries: 10
       start_period: 5s
 
-  # Exposes the backend at a public HTTPS URL so Telegram can reach the webhook.
+  # The portal (React, Vite dev server). It proxies /api, /health and the Telegram
+  # webhook to the backend, so portal and API share one origin (first-party cookie).
+  portal:
+    build:
+      context: ../portal
+      target: dev
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "5173:5173"
+    volumes:
+      - ../portal:/app
+      - /app/node_modules  # keep the image's dependencies, not the host's
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5173/"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Exposes the portal (and through it the API and the bot webhook) at a public HTTPS
+  # URL: Telegram needs it for the webhook, and the Login Widget for the login domain.
   ngrok:
     image: ngrok/ngrok:3.39.13-alpine
     profiles: ["tunnel"]
@@ -61,13 +85,13 @@ services:
         # The image's own config serves the agent API on 0.0.0.0:4040 (reachable from the
         # host and from telegram-webhook). It must be passed explicitly because this
         # entrypoint replaces the image's.
-        exec ngrok http backend:8000 --log stdout --config /var/lib/ngrok/ngrok.yml
+        exec ngrok http portal:5173 --log stdout --config /var/lib/ngrok/ngrok.yml
     environment:
       NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
     ports:
       - "4040:4040"  # ngrok inspector; also shows the public URL
     depends_on:
-      backend:
+      portal:
         condition: service_healthy
     healthcheck:
       # Healthy once the agent reports a public HTTPS URL. 127.0.0.1, not localhost: in

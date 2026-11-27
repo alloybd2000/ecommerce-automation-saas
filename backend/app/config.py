@@ -13,6 +13,8 @@ class Settings(DatabaseSettings):
     telegram_bot_token: str
     telegram_webhook_secret: str
     telegram_api_base: str = "https://api.telegram.org"
+    # The bot's @username (without @), shown by the portal's Telegram Login Widget.
+    telegram_bot_username: str = ""
 
     # Run the Procrastinate worker inside the web process. Tests turn this off and
     # drive the worker themselves.
@@ -27,6 +29,11 @@ class Settings(DatabaseSettings):
     # A Telegram update ID seen again within this window is a redelivery; after it, the
     # ID may have been reused by Telegram for a new update.
     telegram_update_dedup_window_seconds: float = 24 * 60 * 60
+
+    # Login Widget data older than this is refused (limits replay of captured logins).
+    telegram_login_max_age_seconds: float = 60 * 60
+    # Portal sessions last this long (they survive browser restarts).
+    portal_session_days: int = 30
 
     log_level: str = "INFO"
 
