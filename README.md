@@ -1,16 +1,24 @@
 # Tech Stack
 
-## Initially all are free tier. Paid tier will be initiated later based on traffic
+Everything runs on free tiers for now; paid tiers come later, based on traffic.
+The architecture decisions behind this list are in [`docs/adr/`](docs/adr/).
 
-Frontend: React, Tailwind CSS
+| Area | Choice | Notes |
+|---|---|---|
+| Portal (frontend) | React, Vite, Tailwind CSS, TypeScript | `portal/`. Talks only to the portal API, on the same origin. |
+| Backend | Python 3.12, FastAPI, SQLAlchemy 2 (async, psycopg 3), Alembic | `backend/`. One process holds the portal API, the Telegram webhook, `/health` and the job worker ([ADR-0002](docs/adr/0002-render-free-tier-hosting.md)). |
+| Jobs and queue | Procrastinate, a job queue stored in Postgres | Runs inside the backend process. No Redis ([ADR-0002](docs/adr/0002-render-free-tier-hosting.md)). |
+| Database | PostgreSQL | Supabase (free) in production, Docker locally. The only data store: operator data, the job queue and the link cache. |
+| Telegram | One shared bot, Bot API over HTTPS (httpx), webhook | Posts enter by being forwarded to the bot ([ADR-0001](docs/adr/0001-forward-to-bot-ingestion.md)); all operators share one bot ([ADR-0003](docs/adr/0003-one-shared-bot-multi-tenant-ready.md)). The portal logs in with Telegram ([ADR-0004](docs/adr/0004-telegram-login-as-identity.md)). |
+| Daraz affiliate links | Not decided yet | Ticket 02 (spike) checks for an official API, otherwise how the dashboard's link generator is called with the operator's own connection. |
+| Hosting | Render free web service (backend) and static site (portal) | Ticket 12. Timed work is triggered by an external cron (cron-job.org) calling `/tick` ([ADR-0002](docs/adr/0002-render-free-tier-hosting.md)). |
+| Local development | Docker Compose, ngrok tunnel | See "Running locally" below. |
+| Quality checks | pytest (real Postgres, Telegram faked at the HTTP layer), respx, mypy (strict), ruff; `tsc` for the portal | |
 
-Backend API: Python (FastAPI), SQLAlchemy, WebSockets/SSE
-
-Workers & Queue: Redis, Celery / ARQ
-
-Automation & Bridges: Playwright (Daraz AdSense), Telethon & aiogram (Telegram), Node.js & Baileys (WhatsApp)
-
-Database & Storage: PostgreSQL(supabase)
+Not used, although the original brief planned them: Redis and Celery/ARQ (replaced by
+Postgres and Procrastinate), Telethon listening to channels (replaced by forwarding to the
+bot), aiogram (the bot calls the Bot API directly), and WebSockets/SSE (nothing needs
+live updates yet). WhatsApp (Node.js, Baileys) is out of scope for now.
 
 # Running locally
 
@@ -28,4 +36,5 @@ allowlist, @BotFather `/setdomain`).
 
 # Deployment
 
-Render is the place where it will be deployed. For more detail: https://render.com/
+The project will be deployed on [Render](https://render.com/), with Postgres on Supabase.
+Steps are in [`backend/README.md`](backend/README.md) → "Deploying" (ticket 12).
