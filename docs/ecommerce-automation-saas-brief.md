@@ -1,3 +1,6 @@
+> **Superseded.** This is the original client brief, kept for reference.
+> Current decisions: CONTEXT.md, docs/adr/, and .scratch/sprint-1/.
+
 # Project Brief: Affiliate Post Automation Portal — Daraz & Cartup (Telegram Edition)
 
 **Version:** 2.1
@@ -28,35 +31,35 @@ Today the workflow is manual: copy a post from a deal channel, open each merchan
 
 ### 1.2 Supported Merchants
 
-| Merchant | Affiliate portal | Link strategy | Status |
-| :--- | :--- | :--- | :--- |
-| **Daraz Bangladesh** | `adsense.daraz.com.bd` | Portal-generated short link (`s.daraz.com.bd/...`) via the portal's link endpoint with session cookies | Known; endpoint to be captured in Phase 2 |
-| **Cartup** | *To confirm* (see Section 15) | *To confirm:* portal-generated link, or affiliate parameter appended to the product URL | Adapter designed for both strategies; details confirmed in Phase 2 |
+| Merchant             | Affiliate portal              | Link strategy                                                                                          | Status                                                             |
+| :------------------- | :---------------------------- | :----------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------- |
+| **Daraz Bangladesh** | `adsense.daraz.com.bd`        | Portal-generated short link (`s.daraz.com.bd/...`) via the portal's link endpoint with session cookies | Known; endpoint to be captured in Phase 2                          |
+| **Cartup**           | _To confirm_ (see Section 15) | _To confirm:_ portal-generated link, or affiliate parameter appended to the product URL                | Adapter designed for both strategies; details confirmed in Phase 2 |
 
 ### 1.3 Out of Scope (This Phase)
 
-| Item | Reason | Revisit |
-| :--- | :--- | :--- |
-| WhatsApp ingestion/publishing | Unofficial clients (Baileys) breach WhatsApp terms and carry high ban risk. The official Cloud API cannot read groups or post to Channels. | After Telegram is stable, as an opt-in "at your own risk" module |
-| Merchants other than Daraz and Cartup | Not needed now | Add via a new adapter (Section 5.5) |
-| Multi-user scaling, quotas, billing | One operator today | When a second user is onboarded |
-| Remote in-portal browser login (noVNC) | Large effort; cookie import covers the need | Only if cookie import proves unworkable |
-| Per-user worker isolation, KMS | Not justified for one operator | Required before multi-user launch |
+| Item                                   | Reason                                                                                                                                     | Revisit                                                          |
+| :------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------- |
+| WhatsApp ingestion/publishing          | Unofficial clients (Baileys) breach WhatsApp terms and carry high ban risk. The official Cloud API cannot read groups or post to Channels. | After Telegram is stable, as an opt-in "at your own risk" module |
+| Merchants other than Daraz and Cartup  | Not needed now                                                                                                                             | Add via a new adapter (Section 5.5)                              |
+| Multi-user scaling, quotas, billing    | One operator today                                                                                                                         | When a second user is onboarded                                  |
+| Remote in-portal browser login (noVNC) | Large effort; cookie import covers the need                                                                                                | Only if cookie import proves unworkable                          |
+| Per-user worker isolation, KMS         | Not justified for one operator                                                                                                             | Required before multi-user launch                                |
 
 ---
 
 ## 2. Glossary
 
-| Term | Meaning |
-| :--- | :--- |
-| **Merchant** | An e-commerce platform with an affiliate program: `daraz` or `cartup`. |
-| **Merchant adapter** | The module that knows how to recognize, clean, and convert one merchant's links. |
-| **Source channel** | A Telegram channel or group the system reads deals from. |
-| **Destination channel** | A Telegram channel the operator owns, where the bot publishes. |
-| **Rule** | A mapping of one source to one or more destinations, with filters and formatting options. |
-| **Draft** | An ingested post after link conversion and formatting, waiting for review. |
-| **Delivery** | One attempt to publish one draft to one destination channel. |
-| **Product key** | A merchant-qualified product identifier, e.g. `daraz:123456:789` or `cartup:<productId>`. Used for caching and deduplication. |
+| Term                    | Meaning                                                                                                                       |
+| :---------------------- | :---------------------------------------------------------------------------------------------------------------------------- |
+| **Merchant**            | An e-commerce platform with an affiliate program: `daraz` or `cartup`.                                                        |
+| **Merchant adapter**    | The module that knows how to recognize, clean, and convert one merchant's links.                                              |
+| **Source channel**      | A Telegram channel or group the system reads deals from.                                                                      |
+| **Destination channel** | A Telegram channel the operator owns, where the bot publishes.                                                                |
+| **Rule**                | A mapping of one source to one or more destinations, with filters and formatting options.                                     |
+| **Draft**               | An ingested post after link conversion and formatting, waiting for review.                                                    |
+| **Delivery**            | One attempt to publish one draft to one destination channel.                                                                  |
+| **Product key**         | A merchant-qualified product identifier, e.g. `daraz:123456:789` or `cartup:<productId>`. Used for caching and deduplication. |
 
 ---
 
@@ -67,54 +70,64 @@ Today the workflow is manual: copy a post from a deal channel, open each merchan
 Create, edit, duplicate, pause, and delete rules. Each rule has:
 
 **General**
-- Name (e.g. *"Flash Deals BD → Main Channel"*) and Active/Paused toggle.
+
+- Name (e.g. _"Flash Deals BD → Main Channel"_) and Active/Paused toggle.
 
 **Source**
+
 - A source channel, chosen from channels the ingestion account has joined, or added by `@username` / invite link (the system joins it).
 
 **Destinations**
+
 - One or more destination channels from the `Channels` list (Section 3.4). The bot must be an admin with post rights in each.
 
 **Merchants**
+
 - Which merchants this rule converts: `Daraz`, `Cartup`, or both (default: both, limited to merchants with an active connection).
 
 **Filters** (all optional)
+
 - **Include keywords:** publish only if the text contains any of these (e.g. `flash sale`, `৳`).
 - **Exclude keywords:** skip if the text contains any of these.
 - **Require merchant link:** skip posts with no link from an enabled merchant (default: on).
 - **Media requirement:** any / media only / text only.
 
 **Link handling**
+
 - **On conversion failure:** `Hold in review with warning` (default) or `Keep original link`.
 - **Links from a merchant not enabled on this rule:** `Keep` or `Flag in review` (default: Flag).
 - **Other links:** `Keep`, `Remove`, or `Flag in review` (default: Flag). Covers other shops, competitor referral links, and `t.me` invite links.
 
 **Formatting**
+
 - Strip source `@mentions` and `t.me/` links to the source channel.
 - Strip text matching custom patterns (e.g. a source's signature line).
 - Append a custom footer (supports Telegram formatting).
 
 **Approval mode**
+
 - `Manual` (default): every draft waits in review.
 - `Auto-publish when clean`: publish immediately if every merchant link converted, no link was flagged, and the post passed filters. Otherwise it goes to review.
 
 ### 3.2 `Pending Review & Publish` — Approval Queue
 
 **Card view per draft**
+
 - **Original:** source channel, original text, media, timestamp, link to the source post.
 - **Draft:** editable caption with live **Telegram preview**, media thumbnails (reorder/remove), and a link table:
 
-  | Original link | Merchant | Product | Affiliate link | Status |
-  | :--- | :--- | :--- | :--- | :--- |
-  | `s.daraz.com.bd/s.abc` | Daraz | 123456 | `s.daraz.com.bd/s.xyz` | ✓ Converted |
-  | `cartup.com/product/...` | Cartup | P-8841 | `cartup.com/...?ref=...` | ✓ Converted |
-  | `bit.ly/…` | — | — | — | ⚠ Failed — retry |
-  | `t.me/joinchat/…` | — | — | — | ⚑ Other link |
+  | Original link            | Merchant | Product | Affiliate link           | Status           |
+  | :----------------------- | :------- | :------ | :----------------------- | :--------------- |
+  | `s.daraz.com.bd/s.abc`   | Daraz    | 123456  | `s.daraz.com.bd/s.xyz`   | ✓ Converted      |
+  | `cartup.com/product/...` | Cartup   | P-8841  | `cartup.com/...?ref=...` | ✓ Converted      |
+  | `bit.ly/…`               | —        | —       | —                        | ⚠ Failed — retry |
+  | `t.me/joinchat/…`        | —        | —       | —                        | ⚑ Other link     |
 
 - **Merchant badges** on the card (e.g. `Daraz ×2`, `Cartup ×1`) so mixed posts are visible at a glance.
 - **Warnings banner:** a merchant session expired, caption over 1024 characters with media, failed links, source post edited or deleted.
 
 **Actions**
+
 - **Approve & Publish Now** → all destinations of the rule (destinations can be unticked per post).
 - **Schedule** → pick date/time (Asia/Dhaka shown, stored as UTC).
 - **Retry conversion** → per link or all failed links.
@@ -124,6 +137,7 @@ Create, edit, duplicate, pause, and delete rules. Each rule has:
 - **Queue filters:** by rule, merchant, warning type.
 
 **History tab**
+
 - All processed posts with status, filterable by rule, merchant, date, and status.
 - Per-destination delivery result, with a link to the published message.
 - Actions on published posts: **Edit on Telegram** and **Delete from Telegram** (possible because platform message IDs are stored).
@@ -132,23 +146,26 @@ Create, edit, duplicate, pause, and delete rules. Each rule has:
 
 **Merchant connections** — one card per merchant, same layout:
 
-| Element | Daraz | Cartup |
-| :--- | :--- | :--- |
-| Status badge | `Active` / `Expired` / `Not connected`, last verified time | Same |
-| Credentials | Cookie import (JSON paste/upload) | Depends on strategy: cookie import (portal-generated), or affiliate ID / referral code field (parameter-append) |
-| Helper login | Local CLI tool opens a real browser, operator logs in (OTP/CAPTCHA), session uploads to the portal | Same tool, Cartup profile (only if Cartup uses a session) |
-| Test connection | Converts a known product link and shows the result | Same |
-| Disconnect & wipe | Deletes stored credentials | Same |
+| Element           | Daraz                                                                                              | Cartup                                                                                                          |
+| :---------------- | :------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------- |
+| Status badge      | `Active` / `Expired` / `Not connected`, last verified time                                         | Same                                                                                                            |
+| Credentials       | Cookie import (JSON paste/upload)                                                                  | Depends on strategy: cookie import (portal-generated), or affiliate ID / referral code field (parameter-append) |
+| Helper login      | Local CLI tool opens a real browser, operator logs in (OTP/CAPTCHA), session uploads to the portal | Same tool, Cartup profile (only if Cartup uses a session)                                                       |
+| Test connection   | Converts a known product link and shows the result                                                 | Same                                                                                                            |
+| Disconnect & wipe | Deletes stored credentials                                                                         | Same                                                                                                            |
 
 **Telegram Bot (publishing)**
+
 - Bot token input, validated with `getMe`. Shows bot username.
 
 **Telegram User Session (ingestion)**
+
 - Phone number + OTP (+ 2FA password if set) login via Telethon.
 - Shows account name, joined-channel count, and connection health.
 - **Disconnect & wipe.**
 
 **Notifications**
+
 - Telegram chat ID (usually the operator's own DM with the bot) for alerts: merchant session expired, publish failures, queue backlog.
 
 ### 3.4 `Channels` — Destination Registry
@@ -207,16 +224,16 @@ Create, edit, duplicate, pause, and delete rules. Each rule has:
 
 ### 4.1 Components
 
-| Component | Responsibility |
-| :--- | :--- |
-| **Portal (Next.js + Tailwind)** | Auth, rules, review queue, channels, profile. Receives live updates over SSE. |
-| **API (FastAPI)** | REST endpoints, SSE stream, auth, rule CRUD, review actions. |
-| **Ingestion worker (Telethon)** | Long-running process holding the Telegram user session. Listens to all sources referenced by active rules. |
-| **Job queue (ARQ on Redis)** | Ingest processing, link conversion, publishing, retries. |
-| **Affiliate linker** | Shared unshortener, cache, and dispatcher, plus one adapter per merchant (Daraz, Cartup). |
-| **Scheduler** | Polls Postgres every 30 seconds for due scheduled posts; runs merchant session health checks. |
-| **Publisher (aiogram / Bot API)** | Sends drafts to destination channels and records deliveries. |
-| **Storage** | PostgreSQL for state; local disk or MinIO for media (auto-purged after 14 days). |
+| Component                         | Responsibility                                                                                             |
+| :-------------------------------- | :--------------------------------------------------------------------------------------------------------- |
+| **Portal (Next.js + Tailwind)**   | Auth, rules, review queue, channels, profile. Receives live updates over SSE.                              |
+| **API (FastAPI)**                 | REST endpoints, SSE stream, auth, rule CRUD, review actions.                                               |
+| **Ingestion worker (Telethon)**   | Long-running process holding the Telegram user session. Listens to all sources referenced by active rules. |
+| **Job queue (ARQ on Redis)**      | Ingest processing, link conversion, publishing, retries.                                                   |
+| **Affiliate linker**              | Shared unshortener, cache, and dispatcher, plus one adapter per merchant (Daraz, Cartup).                  |
+| **Scheduler**                     | Polls Postgres every 30 seconds for due scheduled posts; runs merchant session health checks.              |
+| **Publisher (aiogram / Bot API)** | Sends drafts to destination channels and records deliveries.                                               |
+| **Storage**                       | PostgreSQL for state; local disk or MinIO for media (auto-purged after 14 days).                           |
 
 All components run as Docker Compose services on one VPS.
 
@@ -227,7 +244,7 @@ All components run as Docker Compose services on one VPS.
 ### 5.1 Ingestion
 
 1. Telethon receives `NewMessage` from a source channel.
-2. **Albums:** messages sharing a `grouped_id` are buffered. The buffer flushes 2 seconds after the *last* part arrives, with a hard limit of 10 seconds from the first part.
+2. **Albums:** messages sharing a `grouped_id` are buffered. The buffer flushes 2 seconds after the _last_ part arrives, with a hard limit of 10 seconds from the first part.
 3. Media is downloaded and stored with type, order, size, and checksum.
 4. The worker captures:
    - plain text,
@@ -236,7 +253,7 @@ All components run as Docker Compose services on one VPS.
    - source chat ID, message ID, date.
 5. An ingest job is enqueued.
 
-**Edits and deletions:** `MessageEdited` and `MessageDeleted` events on sources are recorded. If a matching draft is still pending, it is flagged (*"Source edited — review changes"* / *"Source deleted — deal may have ended"*). Published posts are flagged in History but never changed automatically.
+**Edits and deletions:** `MessageEdited` and `MessageDeleted` events on sources are recorded. If a matching draft is still pending, it is flagged (_"Source edited — review changes"_ / _"Source deleted — deal may have ended"_). Published posts are flagged in History but never changed automatically.
 
 ### 5.2 Deduplication
 
@@ -284,10 +301,10 @@ class MerchantAdapter(Protocol):
 
 Two link strategies are supported:
 
-| Strategy | How it works | Session needed | Health check |
-| :--- | :--- | :--- | :--- |
-| `portal` | Call the merchant's affiliate portal endpoint over HTTP with stored session cookies/token; it returns a tracked (usually short) link | Yes | Authenticated request every 6 hours |
-| `url_param` | Append the operator's affiliate ID/referral code to the clean product URL using a template, e.g. `{clean_url}?ref={affiliate_id}` | No | Format check only; optionally verify the tagged URL loads |
+| Strategy    | How it works                                                                                                                         | Session needed | Health check                                              |
+| :---------- | :----------------------------------------------------------------------------------------------------------------------------------- | :------------- | :-------------------------------------------------------- |
+| `portal`    | Call the merchant's affiliate portal endpoint over HTTP with stored session cookies/token; it returns a tracked (usually short) link | Yes            | Authenticated request every 6 hours                       |
+| `url_param` | Append the operator's affiliate ID/referral code to the clean product URL using a template, e.g. `{clean_url}?ref={affiliate_id}`    | No             | Format check only; optionally verify the tagged URL loads |
 
 Adding a new merchant = one adapter class + registering it. No schema or UI changes.
 
@@ -317,6 +334,7 @@ Cartup's affiliate mechanics are not publicly documented, so the adapter is buil
 ### 5.8 Formatting
 
 Applied after link rewriting:
+
 1. Strip source mentions and patterns as configured.
 2. Append footer.
 3. Validate length: **1024 characters for media captions**, 4096 for text-only posts. If over the limit, the draft is flagged. The operator can trim the caption, or choose "send text as a separate message after the media." Long Cartup URLs (if `url_param`) count toward this limit, so the check runs after rewriting.
@@ -525,25 +543,25 @@ PostgreSQL. All timestamps are `timestamptz` stored in UTC. `user_id` columns ar
 
 ## 7. API Surface (Summary)
 
-| Method & Path | Purpose |
-| :--- | :--- |
-| `POST /auth/login`, `POST /auth/logout` | Session auth (HTTP-only cookie) |
-| `GET/POST/PATCH/DELETE /rules` | Rule CRUD, toggle active |
-| `GET/POST/DELETE /channels`, `POST /channels/{id}/verify` | Destination registry |
-| `GET/POST /sources`, `POST /sources/join` | Source registry |
-| `GET /merchants` | Supported merchants, strategy, and connection status |
-| `POST /merchants/{code}/convert` | Manual test: convert one URL |
-| `GET /posts?status=&rule=&merchant=&from=&to=` | Queue and history |
-| `PATCH /posts/{id}` | Edit caption, media order, destinations |
-| `POST /posts/{id}/approve` | Publish now |
-| `POST /posts/{id}/schedule` | Schedule |
-| `POST /posts/{id}/reject` | Reject |
-| `POST /posts/{id}/links/retry` | Retry failed conversions |
-| `POST /posts/bulk` | Bulk approve/reject |
-| `POST /posts/{id}/telegram/edit`, `/telegram/delete` | Manage published messages |
-| `GET/PUT/DELETE /connections/{provider}`, `POST /connections/{provider}/test` | Profile connections (merchants and Telegram) |
-| `POST /connections/telegram_user/otp/start`, `/otp/verify` | Telethon login flow |
-| `GET /events` | SSE stream: new drafts, status changes, alerts |
+| Method & Path                                                                 | Purpose                                              |
+| :---------------------------------------------------------------------------- | :--------------------------------------------------- |
+| `POST /auth/login`, `POST /auth/logout`                                       | Session auth (HTTP-only cookie)                      |
+| `GET/POST/PATCH/DELETE /rules`                                                | Rule CRUD, toggle active                             |
+| `GET/POST/DELETE /channels`, `POST /channels/{id}/verify`                     | Destination registry                                 |
+| `GET/POST /sources`, `POST /sources/join`                                     | Source registry                                      |
+| `GET /merchants`                                                              | Supported merchants, strategy, and connection status |
+| `POST /merchants/{code}/convert`                                              | Manual test: convert one URL                         |
+| `GET /posts?status=&rule=&merchant=&from=&to=`                                | Queue and history                                    |
+| `PATCH /posts/{id}`                                                           | Edit caption, media order, destinations              |
+| `POST /posts/{id}/approve`                                                    | Publish now                                          |
+| `POST /posts/{id}/schedule`                                                   | Schedule                                             |
+| `POST /posts/{id}/reject`                                                     | Reject                                               |
+| `POST /posts/{id}/links/retry`                                                | Retry failed conversions                             |
+| `POST /posts/bulk`                                                            | Bulk approve/reject                                  |
+| `POST /posts/{id}/telegram/edit`, `/telegram/delete`                          | Manage published messages                            |
+| `GET/PUT/DELETE /connections/{provider}`, `POST /connections/{provider}/test` | Profile connections (merchants and Telegram)         |
+| `POST /connections/telegram_user/otp/start`, `/otp/verify`                    | Telethon login flow                                  |
+| `GET /events`                                                                 | SSE stream: new drafts, status changes, alerts       |
 
 ---
 
@@ -578,32 +596,32 @@ PostgreSQL. All timestamps are `timestamptz` stored in UTC. `user_id` columns ar
 
 ## 10. Technology Stack
 
-| Layer | Technology |
-| :--- | :--- |
-| Frontend | Next.js (App Router), React, Tailwind CSS, TanStack Query |
-| Backend API | Python 3.12, FastAPI, SQLAlchemy 2 + Alembic, Pydantic |
-| Job queue | ARQ on Redis |
-| Telegram ingestion | Telethon (MTProto user session) |
-| Telegram publishing | aiogram (Bot API) |
-| Affiliate linker | httpx; one adapter module per merchant; Playwright only in the helper-login tool |
-| Database | PostgreSQL 16 |
-| Media storage | Local volume or MinIO, 14-day retention |
-| Deployment | Docker Compose on a single VPS (2 vCPU / 4 GB RAM is sufficient), Caddy for TLS |
+| Layer               | Technology                                                                       |
+| :------------------ | :------------------------------------------------------------------------------- |
+| Frontend            | Next.js (App Router), React, Tailwind CSS, TanStack Query                        |
+| Backend API         | Python 3.12, FastAPI, SQLAlchemy 2 + Alembic, Pydantic                           |
+| Job queue           | ARQ on Redis                                                                     |
+| Telegram ingestion  | Telethon (MTProto user session)                                                  |
+| Telegram publishing | aiogram (Bot API)                                                                |
+| Affiliate linker    | httpx; one adapter module per merchant; Playwright only in the helper-login tool |
+| Database            | PostgreSQL 16                                                                    |
+| Media storage       | Local volume or MinIO, 14-day retention                                          |
+| Deployment          | Docker Compose on a single VPS (2 vCPU / 4 GB RAM is sufficient), Caddy for TLS  |
 
 ---
 
 ## 11. Risks & Mitigations
 
-| Risk | Impact | Mitigation |
-| :--- | :--- | :--- |
-| Merchant affiliate terms (Daraz or Cartup) may prohibit automating their portal | Account suspension, lost commissions | Check for official APIs first (Phase 2 spike); keep request volume low with caching and jitter; review each program's T&C |
-| **Cartup affiliate mechanics are undocumented** | Adapter design may need rework | Adapter supports both `portal` and `url_param`; spike confirms before building; Cartup can ship a few days after Daraz without blocking the rest |
-| A merchant changes its portal endpoint or product URL format | Conversions fail for that merchant | Failures go to review, never dropped; per-merchant failure alerts; adapters isolated so one can be fixed without touching the other |
-| A merchant session expires | Conversions fail for that merchant only | 6-hourly health check per merchant, Telegram alert, quick re-import via helper tool; other merchant unaffected |
-| Telegram restricts the ingestion account | Ingestion stops | Use a dedicated account; join channels gradually; respect FloodWait; keep source count reasonable |
-| Source channel owners object to copied content | Reports, reputational issues | Keep watermark stripping conservative; consider adding original commentary in the footer; rely on review step |
-| Duplicate or wrong posts published | Audience annoyance | Dedup on three levels; idempotent deliveries; manual approval by default; edit/delete from History |
-| Caption too long after rewriting | Publish error | Length check after rewriting, with warning and split option |
+| Risk                                                                            | Impact                                  | Mitigation                                                                                                                                       |
+| :------------------------------------------------------------------------------ | :-------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Merchant affiliate terms (Daraz or Cartup) may prohibit automating their portal | Account suspension, lost commissions    | Check for official APIs first (Phase 2 spike); keep request volume low with caching and jitter; review each program's T&C                        |
+| **Cartup affiliate mechanics are undocumented**                                 | Adapter design may need rework          | Adapter supports both `portal` and `url_param`; spike confirms before building; Cartup can ship a few days after Daraz without blocking the rest |
+| A merchant changes its portal endpoint or product URL format                    | Conversions fail for that merchant      | Failures go to review, never dropped; per-merchant failure alerts; adapters isolated so one can be fixed without touching the other              |
+| A merchant session expires                                                      | Conversions fail for that merchant only | 6-hourly health check per merchant, Telegram alert, quick re-import via helper tool; other merchant unaffected                                   |
+| Telegram restricts the ingestion account                                        | Ingestion stops                         | Use a dedicated account; join channels gradually; respect FloodWait; keep source count reasonable                                                |
+| Source channel owners object to copied content                                  | Reports, reputational issues            | Keep watermark stripping conservative; consider adding original commentary in the footer; rely on review step                                    |
+| Duplicate or wrong posts published                                              | Audience annoyance                      | Dedup on three levels; idempotent deliveries; manual approval by default; edit/delete from History                                               |
+| Caption too long after rewriting                                                | Publish error                           | Length check after rewriting, with warning and split option                                                                                      |
 
 ---
 
@@ -612,6 +630,7 @@ PostgreSQL. All timestamps are `timestamptz` stored in UTC. `user_id` columns ar
 Estimated **5.5 weeks** for a solo developer (half a week added for Cartup). Each phase ends with something usable.
 
 ### Phase 1 — Foundation (Week 1)
+
 - Repository, Docker Compose (Postgres, Redis, API, worker, frontend, Caddy).
 - Database schema and migrations (Section 6), with `merchants` seeded for Daraz and Cartup.
 - Portal login, layout with `Automate`, `Pending Review`, `Channels`, `Profile`.
@@ -621,6 +640,7 @@ Estimated **5.5 weeks** for a solo developer (half a week added for Cartup). Eac
 **Done when:** the operator can log in, connect the bot, and register a destination channel that shows `OK`.
 
 ### Phase 2 — Affiliate Linker: Daraz + Cartup (Weeks 2 – 2.5)
+
 - **Spike (days 1–2), both merchants:**
   - Check for official affiliate/deep-link APIs.
   - Daraz: capture and reproduce the link-generation request with httpx.
@@ -635,6 +655,7 @@ Estimated **5.5 weeks** for a solo developer (half a week added for Cartup). Eac
 **Done when:** 20 sample Daraz URLs and 15 sample Cartup URLs (short, long, with tracking, with someone else's referral code) convert correctly, a mixed post converts both merchants, and an expired session for one merchant alerts without affecting the other.
 
 ### Phase 3 — Ingestion & Review Queue (Week 3.5)
+
 - Telethon OTP login flow from the portal; source join and listing.
 - Listener with album assembly, entity and button extraction, media download.
 - Dedup, rule matching, filters, link rewriting at every location, formatting.
@@ -645,6 +666,7 @@ Estimated **5.5 weeks** for a solo developer (half a week added for Cartup). Eac
 **Done when:** a post in a test source channel appears in the queue within 10 seconds with converted links for both merchants.
 
 ### Phase 4 — Publishing (Week 4.5)
+
 - Publisher with deliveries, idempotency, `file_id` reuse, rate limiting, retries.
 - Approve now, per-post destination selection, bulk actions, keyboard shortcuts.
 - Scheduler (Postgres poller) and Schedule action.
@@ -653,6 +675,7 @@ Estimated **5.5 weeks** for a solo developer (half a week added for Cartup). Eac
 **Done when:** an approved album publishes to three channels with correct captions and buttons, and a forced failure retries without double-posting.
 
 ### Phase 5 — Hardening (Week 5.5)
+
 - Source edit/delete handling; Telethon catch-up after restart.
 - `auto_when_clean` approval mode.
 - Alerts (per-merchant), dead-letter page, health endpoint, media and log retention jobs.
@@ -689,12 +712,12 @@ Estimated **5.5 weeks** for a solo developer (half a week added for Cartup). Eac
 
 ## 15. Open Items — Cartup (Resolve in Phase 2 Spike)
 
-| # | Question | Why it matters | How to find out |
-| :--- | :--- | :--- | :--- |
-| 1 | What is the Cartup affiliate dashboard URL, and how do affiliates get links? | Decides `portal` vs `url_param` strategy | Operator's own Cartup affiliate account |
-| 2 | Does the dashboard generate a short link, or is it the product URL plus a parameter? If a parameter, what is its name (e.g. `ref`, `aff`, `utm_source`)? | Adapter generation logic; what to strip from source links | Generate one link manually and inspect it |
-| 3 | What does a Cartup product URL look like, and where is the product ID? | Product key extraction, caching, dedup | Inspect several product URLs from the site and the app share button |
-| 4 | Does Cartup use its own short-link or app deep-link domain? | Unshortener and host matching | Share a product from the Cartup app and inspect the link |
-| 5 | If session-based, how long do sessions last and is there OTP/CAPTCHA on login? | Health check interval, helper-login flow | Observe over a few days |
-| 6 | Do Cartup's affiliate terms restrict automated link generation or posting on Telegram? | Compliance risk | Read the program's terms |
-| 7 | Is there an official affiliate API? | Could replace session automation entirely | Ask Cartup affiliate support |
+| #   | Question                                                                                                                                                 | Why it matters                                            | How to find out                                                     |
+| :-- | :------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------- | :------------------------------------------------------------------ |
+| 1   | What is the Cartup affiliate dashboard URL, and how do affiliates get links?                                                                             | Decides `portal` vs `url_param` strategy                  | Operator's own Cartup affiliate account                             |
+| 2   | Does the dashboard generate a short link, or is it the product URL plus a parameter? If a parameter, what is its name (e.g. `ref`, `aff`, `utm_source`)? | Adapter generation logic; what to strip from source links | Generate one link manually and inspect it                           |
+| 3   | What does a Cartup product URL look like, and where is the product ID?                                                                                   | Product key extraction, caching, dedup                    | Inspect several product URLs from the site and the app share button |
+| 4   | Does Cartup use its own short-link or app deep-link domain?                                                                                              | Unshortener and host matching                             | Share a product from the Cartup app and inspect the link            |
+| 5   | If session-based, how long do sessions last and is there OTP/CAPTCHA on login?                                                                           | Health check interval, helper-login flow                  | Observe over a few days                                             |
+| 6   | Do Cartup's affiliate terms restrict automated link generation or posting on Telegram?                                                                   | Compliance risk                                           | Read the program's terms                                            |
+| 7   | Is there an official affiliate API?                                                                                                                      | Could replace session automation entirely                 | Ask Cartup affiliate support                                        |
