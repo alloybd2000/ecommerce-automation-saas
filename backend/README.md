@@ -35,25 +35,30 @@ ticket 12.
 
 ### Against a real Telegram bot
 
-Telegram only delivers webhooks to a public HTTPS URL, so the backend is exposed through
-an ngrok tunnel, which runs as the compose `tunnel` profile.
+Telegram only delivers webhooks to a public HTTPS URL. The compose `tunnel` profile
+starts an ngrok tunnel to the backend and, once the tunnel is up, a one-shot
+`telegram-webhook` service points the bot's webhook at it.
 
 1. In Telegram, create a bot with @BotFather (`/newbot`) and put its token in `.env` as
    `TELEGRAM_BOT_TOKEN`. Set `TELEGRAM_WEBHOOK_SECRET` to a random string
    (`python3 -c "import secrets; print(secrets.token_urlsafe(32))"`).
-2. Put your ngrok authtoken (ngrok dashboard → Your Authtoken) in `.env` as `NGROK_AUTHTOKEN`.
-3. `docker compose --profile tunnel up -d --wait`, then copy the `https://…` URL from
-   http://localhost:4040.
+2. Put your ngrok authtoken in `.env` as `NGROK_AUTHTOKEN` (ngrok dashboard → Your
+   Authtoken, or the `authtoken:` line of the file `ngrok config check` names). The token
+   stays in `.env`, never in the image or the repo.
+3. Start everything: `docker compose --profile tunnel up -d`. Check it worked with
+   `docker compose logs telegram-webhook` (prints `Webhook set to https://…`); the tunnel
+   is also visible at http://localhost:4040. Without a token, `docker compose logs ngrok`
+   says so and the webhook is left unchanged.
 4. Find your Telegram user ID (e.g. message @userinfobot) and allowlist yourself:
    `docker compose exec backend python -m app.cli add-operator --telegram-id <id> --name "<name>"`
-5. `docker compose exec backend python -m app.cli set-webhook --url https://<tunnel-host>/telegram/webhook`
-6. Forward any post (text or photo) to your bot: the preview comes back in the chat.
+5. Forward any post (text or photo) to your bot: the preview comes back in the chat.
    A message from another Telegram account gets no reply.
-7. `docker compose exec backend python -m app.cli check-listen-notify` confirms the job
+6. `docker compose exec backend python -m app.cli check-listen-notify` confirms the job
    queue's connection mode.
 
+Re-running step 3 re-registers the webhook, which is needed whenever the tunnel URL changes.
 When done, `docker compose --profile tunnel stop ngrok`. Telegram retries the webhook and
-then gives up; point it elsewhere with `set-webhook` again (a bot has one webhook at a time).
+then gives up; point it elsewhere with `set-webhook --url …` (a bot has one webhook at a time).
 
 ## Without Docker for the backend
 

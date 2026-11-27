@@ -37,6 +37,24 @@ async def _set_webhook(settings: Settings, url: str) -> None:
     print(f"Webhook set to {url}.")
 
 
+WEBHOOK_PATH = "/telegram/webhook"
+
+
+async def _ngrok_public_url(ngrok_api: str, *, attempts: int = 30) -> str:
+    """The tunnel's public HTTPS URL, read from the ngrok agent's local API."""
+    async with httpx.AsyncClient(timeout=5) as http:
+        for _ in range(attempts):
+            try:
+                tunnels = (await http.get(f"{ngrok_api}/api/tunnels")).json()["tunnels"]
+            except (httpx.HTTPError, ValueError, KeyError):
+                tunnels = []
+            for tunnel in tunnels:
+                if str(tunnel.get("public_url", "")).startswith("https://"):
+                    return str(tunnel["public_url"])
+            await asyncio.sleep(1)
+    raise SystemExit(f"No HTTPS tunnel reported by ngrok at {ngrok_api}.")
+
+
 async def _check_listen_notify(settings: Settings) -> bool:
     """Round-trips a NOTIFY through the configured database connection."""
     channel = f"listen_check_{uuid.uuid4().hex[:8]}"
@@ -65,7 +83,12 @@ def main() -> None:
     add.add_argument("--telegram-id", type=int, required=True)
     add.add_argument("--name", required=True)
     webhook = commands.add_parser("set-webhook", help="Point the bot's webhook at this service.")
-    webhook.add_argument("--url", required=True)
+    target = webhook.add_mutually_exclusive_group(required=True)
+    target.add_argument("--url", help="Full webhook URL.")
+    target.add_argument(
+        "--ngrok-api",
+        help=f"ngrok agent API (e.g. http://ngrok:4040); its HTTPS URL + {WEBHOOK_PATH} is used.",
+    )
     commands.add_parser(
         "check-listen-notify", help="Check whether DATABASE_URL supports LISTEN/NOTIFY."
     )
@@ -75,7 +98,8 @@ def main() -> None:
     if args.command == "add-operator":
         asyncio.run(_add_operator(settings, args.telegram_id, args.name))
     elif args.command == "set-webhook":
-        asyncio.run(_set_webhook(settings, args.url))
+        url = args.url or asyncio.run(_ngrok_public_url(args.ngrok_api)) + WEBHOOK_PATH
+        asyncio.run(_set_webhook(settings, url))
     elif args.command == "check-listen-notify":
         ok = asyncio.run(_check_listen_notify(settings))
         if ok:

@@ -1,7 +1,8 @@
 # Local development and testing. See README.md → "Docker".
 #
 #   docker compose up                      Postgres + backend (live reload) on :8000
-#   docker compose --profile tunnel up     … plus an ngrok tunnel for a real bot
+#   docker compose --profile tunnel up -d  … plus an ngrok tunnel, with the bot's webhook
+#                                          pointed at it (needs NGROK_AUTHTOKEN in .env)
 #   docker compose run --rm backend pytest tests, mypy, ruff, the CLI: same pattern
 services:
   postgres:
@@ -46,18 +47,50 @@ services:
       retries: 10
       start_period: 5s
 
+  # Exposes the backend at a public HTTPS URL so Telegram can reach the webhook.
   ngrok:
     image: ngrok/ngrok:3.39.13-alpine
     profiles: ["tunnel"]
-    command: ["http", "backend:8000", "--log", "stdout"]
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        if [ -z "$$NGROK_AUTHTOKEN" ]; then
+          echo "NGROK_AUTHTOKEN is not set. Add it to backend/.env (ngrok dashboard -> Your Authtoken)." >&2
+          exit 1
+        fi
+        exec ngrok http backend:8000 --log stdout
     environment:
-      # From .env; ngrok exits with an auth error if it is missing.
       NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
     ports:
       - "4040:4040"  # ngrok inspector; also shows the public URL
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      # Healthy once the agent reports a public HTTPS URL.
+      test: ["CMD-SHELL", "wget -qO- http://localhost:4040/api/tunnels | grep -q '\"public_url\": *\"https://'"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # One-shot: points the bot's webhook at the tunnel's current URL, then exits.
+  telegram-webhook:
+    build:
+      context: .
+      target: dev
+    profiles: ["tunnel"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://app:app@postgres:5432/app
+    command: ["python", "-m", "app.cli", "set-webhook", "--ngrok-api", "http://ngrok:4040"]
+    volumes:
+      - .:/app
+    depends_on:
+      ngrok:
+        condition: service_healthy
+    restart: "no"
 
 volumes:
   pgdata:
