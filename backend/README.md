@@ -3,6 +3,41 @@
 One FastAPI process holds the Telegram webhook, `/health`, and the Postgres-backed job
 worker (Procrastinate). See `docs/adr/` for why.
 
+## Quick start
+
+Everything runs in Docker; run these from this `backend/` folder. First time on a new
+machine? Do the setup in "Against a real Telegram bot" below first.
+
+```sh
+docker compose --profile tunnel up -d             # Postgres, backend, portal, ngrok, webhook registration
+docker compose logs telegram-webhook | tail -1    # expect: Webhook set to https://…
+```
+
+| What | Where |
+|---|---|
+| Portal with Telegram login | the tunnel URL (shown at http://localhost:4040). The Telegram login only works on the domain registered with @BotFather, not on localhost. |
+| Portal, local only (no Telegram login) | http://localhost:5173 |
+| Backend health | http://localhost:8000/health |
+| ngrok inspector (public URL, traffic) | http://localhost:4040 |
+| The bot | forward a post to it in Telegram |
+
+Without the real bot, `docker compose up -d` starts just Postgres, the backend and the
+portal.
+
+| Task | Command |
+|---|---|
+| Follow logs | `docker compose logs -f backend portal` |
+| Status | `docker compose --profile tunnel ps` |
+| Stop (keeps the database) | `docker compose --profile tunnel down` |
+| Stop and wipe the database | `docker compose --profile tunnel down -v` |
+
+- Code changes in `app/` and `../portal/src` reload on their own. Rebuild only after
+  changing dependencies: `docker compose build backend portal`.
+- After editing `.env`, run `up -d` again; `docker compose restart` keeps the old settings.
+- After wiping the database, allowlist yourself again
+  (`docker compose exec backend python -m app.cli allowlist --telegram-id <id>`) and log in
+  to the portal once: the first login recreates your operator account.
+
 ## Local development (Docker)
 
 Everything runs in Docker: Postgres, the backend with live reload (the source is
@@ -27,7 +62,7 @@ The portal and the API share one origin: the portal's dev server proxies `/api`,
 | New migration | `docker compose exec backend alembic revision -m "<message>"` |
 | Portal typecheck / build | `docker compose exec portal npm run typecheck` / `npm run build` |
 | Rebuild after changing dependencies | `docker compose build backend` (or `portal`) |
-| Stop (keep data) / wipe data | `docker compose down` / `docker compose down -v` |
+| Stop (keep data) / wipe data | `docker compose --profile tunnel down` / `… down -v` (`--profile tunnel` also stops ngrok) |
 
 Postgres data lives in the `pgdata` volume. The tests create and drop their own
 `app_test` database, so they never touch development data. Inside the compose network the
