@@ -4,7 +4,7 @@
 
 **Blocked by:** None — can start immediately.
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] Backend service (FastAPI) runs the Telegram webhook, `/health`, and the Postgres-backed job runner (Procrastinate) in one process.
 - [x] The webhook rejects requests without Telegram's secret-token header, records the forward, enqueues a job, and returns quickly. The job sends the preview.
