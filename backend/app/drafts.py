@@ -2,15 +2,16 @@
 
 import logging
 import uuid
+from datetime import timedelta
 
 import procrastinate
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.jobs import tasks
 from app.log import log_context
-from app.models import Draft
+from app.models import Draft, TelegramUpdate
 from app.telegram.client import TelegramClient
 from app.telegram.updates import ForwardedContent
 
@@ -27,32 +28,52 @@ async def record_forward(
     update_id: int,
     operator_chat_id: int,
     content: ForwardedContent,
-) -> tuple[uuid.UUID, str]:
-    """Store a forwarded post as a draft. A redelivered update returns the existing draft.
+    dedup_window: timedelta,
+) -> tuple[uuid.UUID, str] | None:
+    """Store a forwarded post as a draft and return its ID and status.
 
-    Returns the draft ID and its current status.
+    If Telegram redelivers the same update within `dedup_window`, no new draft is made
+    and the existing draft is returned instead (None if it no longer exists).
     """
-    await session.execute(
-        insert(Draft)
-        .values(
-            id=uuid.uuid4(),
-            user_id=user_id,
-            source_update_id=update_id,
-            operator_chat_id=operator_chat_id,
-            forwarded_content=content.to_json(),
-            status=CONVERTING,
+    # Claim the update ID. The insert only takes effect if the ID is new, or was last
+    # seen outside the window (Telegram reused it). A conflicting concurrent delivery
+    # waits on the primary key, so exactly one delivery claims it.
+    claimed = await session.scalar(
+        insert(TelegramUpdate)
+        .values(update_id=update_id)
+        .on_conflict_do_update(
+            index_elements=[TelegramUpdate.update_id],
+            set_={"received_at": func.now(), "draft_id": None},
+            where=TelegramUpdate.received_at < func.now() - dedup_window,
         )
-        .on_conflict_do_nothing(index_elements=[Draft.source_update_id])
+        .returning(TelegramUpdate.update_id)
     )
-    row = (
-        await session.execute(
-            select(Draft.id, Draft.status).where(
-                Draft.source_update_id == update_id, Draft.user_id == user_id
+    if claimed is None:
+        existing = (
+            await session.execute(
+                select(Draft.id, Draft.status)
+                .join(TelegramUpdate, TelegramUpdate.draft_id == Draft.id)
+                .where(TelegramUpdate.update_id == update_id, Draft.user_id == user_id)
             )
-        )
-    ).one()
+        ).one_or_none()
+        await session.commit()
+        return None if existing is None else (existing.id, existing.status)
+
+    draft = Draft(
+        user_id=user_id,
+        operator_chat_id=operator_chat_id,
+        forwarded_content=content.to_json(),
+        status=CONVERTING,
+    )
+    session.add(draft)
+    await session.flush()
+    await session.execute(
+        update(TelegramUpdate)
+        .where(TelegramUpdate.update_id == update_id)
+        .values(draft_id=draft.id)
+    )
     await session.commit()
-    return row.id, row.status
+    return draft.id, draft.status
 
 
 async def send_preview(telegram: TelegramClient, chat_id: int, content: ForwardedContent) -> int:
@@ -70,12 +91,8 @@ async def send_preview(telegram: TelegramClient, chat_id: int, content: Forwarde
     return int(sent["message_id"])
 
 
-# Temporary failures (network, Telegram 5xx) are retried with backoff.
-@tasks.task(
-    name="send_preview",
-    pass_context=True,
-    retry=procrastinate.RetryStrategy(max_attempts=4, exponential_wait=2),
-)
+# Retries follow the jobs' shared policy (app.jobs.TransientErrorRetry).
+@tasks.task(name="send_preview", pass_context=True)
 async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> None:
     sessionmaker: async_sessionmaker[AsyncSession] = context.additional_context["sessionmaker"]
     telegram: TelegramClient = context.additional_context["telegram"]

@@ -21,9 +21,9 @@
 **2026-11-27 — implementation (agent):** Everything except the deploy is done in `backend/` (tests: `cd backend && .venv/bin/pytest`).
 
 - The operator is seeded with `python -m app.cli add-operator --telegram-id … --name …` until portal login (ticket 03) creates login identities.
-- Webhook redelivery is idempotent (unique Telegram `update_id` per draft + queueing lock on the preview job).
+- Webhook redelivery is idempotent: an update ID seen again within 24 h (`TELEGRAM_UPDATE_DEDUP_WINDOW_SECONDS`) is a redelivery, tracked in `telegram_updates`; after that the ID may be reused by Telegram and is treated as new. The preview job also has a queueing lock. Old `telegram_updates` rows are not pruned yet (a `/tick` job later).
 - Forwards of unsupported kinds (sticker, voice, poll…) and operator messages that are not forwards are ignored silently.
-- The preview job retries temporary failures (4 attempts, exponential backoff); this path is not covered by a test yet.
+- Jobs retry only transient Telegram failures (network errors, 5xx with exponential backoff from `JOBS_RETRY_BASE_DELAY_SECONDS`, 429 after `retry_after`), up to 3 retries. Permanent errors (400/403) fail the job immediately; the draft then stays `converting`.
 - Jobs that were *running* when the process was killed are not recovered automatically (Procrastinate stalled-job recovery); queued jobs are.
 
 **Still open, needs a human (Render + Supabase accounts, git remote):** deploy per `backend/README.md` → "Deploying". Run `python -m app.cli check-listen-notify` against the Supabase session-pooler URL and record the result here: LISTEN/NOTIFY works → keep `JOBS_LISTEN_NOTIFY=true`; otherwise set it to `false` (polling every `JOBS_POLLING_INTERVAL_SECONDS`). Locally against Postgres 16, LISTEN/NOTIFY works.

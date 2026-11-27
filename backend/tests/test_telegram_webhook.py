@@ -1,4 +1,17 @@
-from tests.conftest import OPERATOR_TELEGRAM_ID, STRANGER_TELEGRAM_ID, RunJobs, Webhook
+import asyncio
+
+import httpx
+
+from app.config import Settings
+from app.identity import add_operator
+from app.main import create_app
+from tests.conftest import (
+    OPERATOR_TELEGRAM_ID,
+    STRANGER_TELEGRAM_ID,
+    WEBHOOK_SECRET,
+    RunJobs,
+    Webhook,
+)
 from tests.fake_telegram import FakeTelegram
 from tests.updates import forwarded_post
 
@@ -94,3 +107,30 @@ async def test_forward_of_an_unsupported_kind_is_ignored_without_failing(
 
     assert response.status_code == 200
     assert fake_telegram.requests == []
+
+
+async def test_new_forward_reusing_an_old_update_id_still_gets_a_preview(
+    settings: Settings, fake_telegram: FakeTelegram
+) -> None:
+    # Telegram picks update IDs at random after a quiet week, so an ID seen long ago can
+    # come back on a genuinely new forward. The duplicate window here is shortened to 1 s.
+    app = create_app(settings.model_copy(update={"telegram_update_dedup_window_seconds": 1}))
+    async with app.router.lifespan_context(app):
+        async with app.state.sessionmaker() as session:
+            await add_operator(session, telegram_user_id=OPERATOR_TELEGRAM_ID, display_name="Op")
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://app.test") as client:
+
+            async def forward(text: str) -> None:
+                await client.post(
+                    "/telegram/webhook",
+                    json=forwarded_post(OPERATOR_TELEGRAM_ID, text=text, update_id=7),
+                    headers={"X-Telegram-Bot-Api-Secret-Token": WEBHOOK_SECRET},
+                )
+                await app.state.jobs.run_until_idle()
+
+            await forward("Old deal")
+            await asyncio.sleep(1.1)
+            await forward("New deal")
+
+    assert [c["text"] for c in fake_telegram.calls("sendMessage")] == ["Old deal", "New deal"]

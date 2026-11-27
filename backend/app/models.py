@@ -51,8 +51,6 @@ class Draft(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
-    # Telegram update that created this draft; makes webhook redelivery idempotent.
-    source_update_id: Mapped[int] = mapped_column(BigInteger, unique=True)
     operator_chat_id: Mapped[int] = mapped_column(BigInteger)
     # ForwardedContent.to_json() (app/telegram/updates.py)
     forwarded_content: Mapped[dict[str, Any]] = mapped_column(JSONB)
@@ -62,3 +60,19 @@ class Draft(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class TelegramUpdate(Base):
+    """A Telegram update the webhook has acted on, kept to recognise redeliveries.
+
+    Telegram reuses update IDs after a quiet week, so a row only marks a redelivery while
+    it is younger than the dedup window; an older row is claimed afresh by the new update.
+    """
+
+    __tablename__ = "telegram_updates"
+
+    update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("drafts.id", ondelete="SET NULL"))

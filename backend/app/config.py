@@ -16,6 +16,12 @@ class Settings(BaseSettings):
     # Supabase transaction pooler), set this to false and the worker polls instead.
     jobs_listen_notify: bool = True
     jobs_polling_interval_seconds: float = 5.0
+    # First backoff before retrying a transient failure; doubles on each retry.
+    jobs_retry_base_delay_seconds: float = 2.0
+
+    # A Telegram update ID seen again within this window is a redelivery; after it, the
+    # ID may have been reused by Telegram for a new update.
+    telegram_update_dedup_window_seconds: float = 24 * 60 * 60
 
     log_level: str = "INFO"
 

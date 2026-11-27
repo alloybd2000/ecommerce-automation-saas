@@ -4,16 +4,42 @@ import asyncio
 import contextlib
 import logging
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import procrastinate
 import psycopg_pool
+from procrastinate.jobs import Job
+from procrastinate.retry import BaseRetryStrategy, RetryDecision
 
 from app.config import Settings
+from app.telegram.client import TelegramError
 
 logger = logging.getLogger(__name__)
 
 tasks = procrastinate.Blueprint()
+
+MAX_RETRIES = 3
+
+
+class TransientErrorRetry(BaseRetryStrategy):
+    """Retry only what may succeed next time: network errors and Telegram 5xx with
+    exponential backoff, and 429 after Telegram's `retry_after`. Permanent errors (and
+    bugs) fail the job immediately."""
+
+    def __init__(self, *, base_delay_seconds: float) -> None:
+        self._base_delay_seconds = base_delay_seconds
+
+    def get_retry_decision(self, *, exception: BaseException, job: Job) -> RetryDecision | None:
+        if not isinstance(exception, TelegramError) or not exception.is_transient:
+            return None
+        if job.attempts >= MAX_RETRIES:
+            return None
+        if exception.retry_after is not None:
+            delay = exception.retry_after
+        else:
+            delay = self._base_delay_seconds * 2**job.attempts
+        return RetryDecision(retry_at=datetime.now(UTC) + timedelta(seconds=delay))
 
 
 class Jobs:
@@ -36,6 +62,11 @@ class Jobs:
         )
         self._app = procrastinate.App(connector=procrastinate.PsycopgConnector())
         self._app.add_tasks_from(tasks, namespace="")
+        # Every job here talks to Telegram, so they share one retry policy. Procrastinate
+        # task objects are shared between App instances; each Jobs reapplies its policy.
+        retry = TransientErrorRetry(base_delay_seconds=settings.jobs_retry_base_delay_seconds)
+        for task in self._app.tasks.values():
+            task.retry_strategy = retry
         self._worker_task: asyncio.Task[None] | None = None
 
     async def open(self) -> None:

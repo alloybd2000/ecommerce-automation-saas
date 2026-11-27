@@ -1,5 +1,6 @@
 import hmac
 import logging
+from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -45,13 +46,19 @@ async def telegram_webhook(
                 logger.info("ignored forward of an unsupported kind")
                 return {"ok": True}
 
-            draft_id, status = await drafts.record_forward(
+            settings = request.app.state.settings
+            recorded = await drafts.record_forward(
                 session,
                 user_id=user_id,
                 update_id=incoming.update_id,
                 operator_chat_id=incoming.chat_id,
                 content=content,
+                dedup_window=timedelta(seconds=settings.telegram_update_dedup_window_seconds),
             )
+            if recorded is None:
+                logger.info("ignored redelivered update whose draft is gone")
+                return {"ok": True}
+            draft_id, status = recorded
             with log_context(draft_id=draft_id):
                 if status == drafts.CONVERTING:
                     await request.app.state.jobs.defer_send_preview(draft_id)

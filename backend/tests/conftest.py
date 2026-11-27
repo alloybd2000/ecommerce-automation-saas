@@ -62,6 +62,8 @@ def settings(database_url: str) -> Settings:
         telegram_webhook_secret=WEBHOOK_SECRET,
         telegram_api_base=TELEGRAM_API,
         jobs_run_worker=False,
+        # Retry transient failures immediately so tests don't wait on backoff.
+        jobs_retry_base_delay_seconds=0,
     )
 
 

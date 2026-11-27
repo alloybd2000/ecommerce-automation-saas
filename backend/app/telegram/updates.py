@@ -3,9 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Self
 
-# Media kinds a forwarded post may carry. Other kinds (stickers, voice notes, polls…)
-# are not supported yet.
-MEDIA_KINDS = ("photo", "video", "animation", "document", "audio")
+from app.telegram.media import Media, find_media
 
 
 @dataclass(frozen=True)
@@ -14,12 +12,6 @@ class IncomingMessage:
     sender_id: int
     chat_id: int
     message: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class Media:
-    kind: str
-    file_id: str
 
 
 @dataclass(frozen=True)
@@ -70,16 +62,13 @@ def is_forward(message: dict[str, Any]) -> bool:
 
 def forwarded_content(message: dict[str, Any]) -> ForwardedContent | None:
     """The content of a forwarded post, or None when it has nothing the system supports."""
-    for kind in MEDIA_KINDS:
-        if kind in message:
-            item = message[kind]
-            # Photos arrive as a list of sizes; the last one is the largest.
-            file_id = item[-1]["file_id"] if kind == "photo" else item["file_id"]
-            return ForwardedContent(
-                text=message.get("caption"),
-                entities=message.get("caption_entities", []),
-                media=Media(kind=kind, file_id=file_id),
-            )
+    media = find_media(message)
+    if media is not None:
+        return ForwardedContent(
+            text=message.get("caption"),
+            entities=message.get("caption_entities", []),
+            media=media,
+        )
     if message.get("text"):
         return ForwardedContent(text=message["text"], entities=message.get("entities", []))
     return None
