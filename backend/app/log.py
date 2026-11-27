@@ -3,6 +3,7 @@ and added to every log line emitted while it is bound."""
 
 import json
 import logging
+import re
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,6 +24,10 @@ def log_context(**fields: object) -> Iterator[None]:
         _context.reset(token)
 
 
+# A Telegram bot token as it appears in Bot API URLs: bot<id>:<secret>.
+_BOT_TOKEN = re.compile(r"bot\d+:[A-Za-z0-9_-]+")
+
+
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         line: dict[str, Any] = {
@@ -34,7 +39,9 @@ class JsonFormatter(logging.Formatter):
         }
         if record.exc_info:
             line["exception"] = self.formatException(record.exc_info)
-        return json.dumps(line, default=str)
+        # The bot token grants full control of the bot; it never reaches the logs, whatever
+        # library or exception message carries it.
+        return _BOT_TOKEN.sub("bot<redacted>", json.dumps(line, default=str))
 
 
 def configure_logging(level: str, *, stream: TextIO = sys.stdout) -> None:
@@ -43,6 +50,8 @@ def configure_logging(level: str, *, stream: TextIO = sys.stdout) -> None:
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(level)
+    # httpx logs every request URL at INFO; Bot API URLs embed the token.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     # Route uvicorn's own loggers through the JSON handler too.
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         uvicorn_logger = logging.getLogger(name)
