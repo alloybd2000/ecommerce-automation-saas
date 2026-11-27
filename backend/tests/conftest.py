@@ -1,0 +1,120 @@
+import os
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from typing import Any
+
+import httpx
+import psycopg
+import pytest
+import respx
+from alembic import command
+from alembic.config import Config
+from fastapi import FastAPI
+
+from app.config import Settings, libpq_url, sqlalchemy_url
+from app.identity import add_operator
+from app.main import create_app
+from tests.fake_telegram import FakeTelegram
+
+ADMIN_DATABASE_URL = os.environ.get(
+    "TEST_ADMIN_DATABASE_URL", "postgresql://app:app@localhost:54329/app"
+)
+TEST_DATABASE_NAME = "app_test"
+TEST_DATABASE_URL = ADMIN_DATABASE_URL.rsplit("/", 1)[0] + f"/{TEST_DATABASE_NAME}"
+
+BOT_TOKEN = "123456:TEST-TOKEN"
+WEBHOOK_SECRET = "test-webhook-secret"
+TELEGRAM_API = "https://telegram.test"
+OPERATOR_TELEGRAM_ID = 111_111
+STRANGER_TELEGRAM_ID = 999_999
+
+
+@pytest.fixture(scope="session")
+def migrated_database() -> str:
+    try:
+        admin = psycopg.connect(libpq_url(ADMIN_DATABASE_URL), autocommit=True)
+    except psycopg.OperationalError as exc:  # pragma: no cover - environment problem
+        pytest.exit(f"Test Postgres is not reachable ({exc}). Run `docker compose up -d`.")
+    with admin:
+        admin.execute(f"DROP DATABASE IF EXISTS {TEST_DATABASE_NAME} WITH (FORCE)")
+        admin.execute(f"CREATE DATABASE {TEST_DATABASE_NAME}")
+    alembic_config = Config(os.path.join(os.path.dirname(__file__), "..", "alembic.ini"))
+    alembic_config.set_main_option("sqlalchemy.url", sqlalchemy_url(TEST_DATABASE_URL))
+    command.upgrade(alembic_config, "head")
+    return TEST_DATABASE_URL
+
+
+@pytest.fixture
+def database_url(migrated_database: str) -> str:
+    with psycopg.connect(libpq_url(migrated_database), autocommit=True) as conn:
+        tables = conn.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+            "AND tablename <> 'alembic_version'"
+        ).fetchall()
+        conn.execute("TRUNCATE " + ", ".join(t[0] for t in tables) + " RESTART IDENTITY CASCADE")
+    return migrated_database
+
+
+@pytest.fixture
+def settings(database_url: str) -> Settings:
+    return Settings(
+        database_url=database_url,
+        telegram_bot_token=BOT_TOKEN,
+        telegram_webhook_secret=WEBHOOK_SECRET,
+        telegram_api_base=TELEGRAM_API,
+        jobs_run_worker=False,
+    )
+
+
+@pytest.fixture
+def fake_telegram() -> Iterator[FakeTelegram]:
+    fake = FakeTelegram(api_base=TELEGRAM_API, token=BOT_TOKEN)
+    with respx.mock(assert_all_called=False) as router:
+        fake.install(router)
+        yield fake
+
+
+@pytest.fixture
+async def app(settings: Settings, fake_telegram: FakeTelegram) -> AsyncIterator[FastAPI]:
+    application = create_app(settings)
+    async with application.router.lifespan_context(application):
+        yield application
+
+
+@pytest.fixture
+async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://app.test") as c:
+        yield c
+
+
+Webhook = Callable[..., Awaitable[httpx.Response]]
+
+
+@pytest.fixture
+def send_update(client: httpx.AsyncClient) -> Webhook:
+    async def _send(
+        update: dict[str, Any], *, secret: str | None = WEBHOOK_SECRET
+    ) -> httpx.Response:
+        headers = {} if secret is None else {"X-Telegram-Bot-Api-Secret-Token": secret}
+        return await client.post("/telegram/webhook", json=update, headers=headers)
+
+    return _send
+
+
+RunJobs = Callable[[], Awaitable[None]]
+
+
+@pytest.fixture
+def run_jobs(app: FastAPI) -> RunJobs:
+    async def _run() -> None:
+        await app.state.jobs.run_until_idle()
+
+    return _run
+
+
+@pytest.fixture
+async def operator(app: FastAPI) -> int:
+    """An allowlisted operator with a Telegram login identity. Returns their Telegram ID."""
+    async with app.state.sessionmaker() as session:
+        await add_operator(session, telegram_user_id=OPERATOR_TELEGRAM_ID, display_name="Op")
+    return OPERATOR_TELEGRAM_ID

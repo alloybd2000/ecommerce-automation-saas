@@ -1,0 +1,59 @@
+import hmac
+import logging
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Header, HTTPException, Request
+
+from app import drafts
+from app.identity import resolve_operator
+from app.log import log_context
+from app.telegram.updates import forwarded_content, is_forward, private_message
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+@router.post("/telegram/webhook")
+async def telegram_webhook(
+    request: Request,
+    secret_token: Annotated[str | None, Header(alias="X-Telegram-Bot-Api-Secret-Token")] = None,
+) -> dict[str, Any]:
+    """Fast path only: identify the operator, record the forward, enqueue, acknowledge."""
+    expected: str = request.app.state.settings.telegram_webhook_secret
+    if secret_token is None or not hmac.compare_digest(secret_token, expected):
+        raise HTTPException(status_code=401, detail="Invalid secret token")
+
+    update = await request.json()
+    incoming = private_message(update) if isinstance(update, dict) else None
+    if incoming is None:
+        return {"ok": True}
+
+    async with request.app.state.sessionmaker() as session:
+        user_id = await resolve_operator(session, incoming.sender_id)
+        if user_id is None:
+            # Strangers get no reply at all; log only that it happened.
+            logger.info("ignored update from non-operator")
+            return {"ok": True}
+
+        with log_context(operator_id=user_id):
+            if not is_forward(incoming.message):
+                logger.info("ignored operator message that is not a forward")
+                return {"ok": True}
+            content = forwarded_content(incoming.message)
+            if content is None:
+                logger.info("ignored forward of an unsupported kind")
+                return {"ok": True}
+
+            draft_id, status = await drafts.record_forward(
+                session,
+                user_id=user_id,
+                update_id=incoming.update_id,
+                operator_chat_id=incoming.chat_id,
+                content=content,
+            )
+            with log_context(draft_id=draft_id):
+                if status == drafts.CONVERTING:
+                    await request.app.state.jobs.defer_send_preview(draft_id)
+                logger.info("forward recorded")
+    return {"ok": True}

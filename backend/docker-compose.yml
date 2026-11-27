@@ -1,0 +1,10 @@
+# Local Postgres for development and the test suite.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    ports:
+      - "54329:5432"
