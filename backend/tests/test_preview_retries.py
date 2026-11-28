@@ -24,7 +24,7 @@ async def test_preview_is_retried_after_a_telegram_server_error(
     await send_update(forwarded_post(operator, text="Deal!"))
     await run_jobs()
 
-    assert fake_telegram.calls("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
+    assert fake_telegram.posts("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
 
 
 async def test_preview_is_retried_after_a_network_error(
@@ -35,7 +35,7 @@ async def test_preview_is_retried_after_a_network_error(
     await send_update(forwarded_post(operator, text="Deal!"))
     await run_jobs()
 
-    assert fake_telegram.calls("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
+    assert fake_telegram.posts("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
 
 
 async def test_rate_limited_preview_waits_for_retry_after_then_is_sent(
@@ -47,12 +47,12 @@ async def test_rate_limited_preview_waits_for_retry_after_then_is_sent(
 
     await send_update(forwarded_post(operator, text="Deal!"))
     await run_jobs()
-    sent_before_retry_after = fake_telegram.calls("sendMessage")
+    sent_before_retry_after = fake_telegram.posts("sendMessage")
     await asyncio.sleep(1.1)
     await run_jobs()
 
     assert sent_before_retry_after == []
-    assert fake_telegram.calls("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
+    assert fake_telegram.posts("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
 
 
 @pytest.mark.parametrize(
@@ -74,4 +74,4 @@ async def test_preview_rejected_permanently_by_telegram_is_not_retried(
     await run_jobs()
 
     assert fake_telegram.attempts("sendMessage") == 1
-    assert fake_telegram.calls("sendMessage") == []
+    assert fake_telegram.posts("sendMessage") == []

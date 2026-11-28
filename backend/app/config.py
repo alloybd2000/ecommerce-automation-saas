@@ -35,6 +35,11 @@ class Settings(DatabaseSettings):
     # Portal sessions last this long (they survive browser restarts).
     portal_session_days: int = 30
 
+    # A delivery still being sent after this long was interrupted (its process died): no
+    # send takes longer, as Bot API calls time out after 10 s. Until then, another
+    # process (the old one, during a deploy) may still be making it.
+    publishing_send_timeout_seconds: float = 60.0
+
     log_level: str = "INFO"
 
     @property

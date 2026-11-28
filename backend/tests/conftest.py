@@ -1,5 +1,8 @@
 import os
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -27,6 +30,7 @@ WEBHOOK_SECRET = "test-webhook-secret"
 TELEGRAM_API = "https://telegram.test"
 OPERATOR_TELEGRAM_ID = 111_111
 STRANGER_TELEGRAM_ID = 999_999
+OTHER_OPERATOR_TELEGRAM_ID = 222_222
 
 
 @pytest.fixture(scope="session")
@@ -174,3 +178,62 @@ async def operator(app: FastAPI) -> int:
     """An operator who has logged in to the portal once. Returns their Telegram ID."""
     await become_operator(app)
     return OPERATOR_TELEGRAM_ID
+
+
+@dataclass
+class Portal:
+    """One operator's logged-in browser."""
+
+    http: httpx.AsyncClient
+    csrf_token: str
+    telegram_user_id: int
+
+    async def register(self, channel: str) -> httpx.Response:
+        return await self.http.post(
+            "/api/channels", json={"channel": channel}, headers={"X-CSRF-Token": self.csrf_token}
+        )
+
+    async def channels(self) -> list[dict[str, Any]]:
+        response = await self.http.get("/api/channels")
+        response.raise_for_status()
+        channels: list[dict[str, Any]] = response.json()
+        return channels
+
+    async def reverify(self, channel_id: str) -> httpx.Response:
+        return await self.http.post(
+            f"/api/channels/{channel_id}/verify", headers={"X-CSRF-Token": self.csrf_token}
+        )
+
+    async def remove(self, channel_id: str) -> httpx.Response:
+        return await self.http.delete(
+            f"/api/channels/{channel_id}", headers={"X-CSRF-Token": self.csrf_token}
+        )
+
+
+LogIn = Callable[[int], Awaitable[Portal]]
+
+
+@pytest.fixture
+async def log_in(app: FastAPI) -> AsyncIterator[LogIn]:
+    """Allowlist a Telegram user and log them in to the portal in their own browser.
+    Log each user in once per test: a second login in the same second is a replay."""
+    async with AsyncExitStack() as stack:
+
+        async def _log_in(telegram_user_id: int) -> Portal:
+            async with app.state.sessionmaker() as db:
+                await allowlist_telegram_user(db, telegram_user_id)
+            http = await stack.enter_async_context(
+                httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="https://app.test"
+                )
+            )
+            login = await http.post(
+                "/api/auth/telegram",
+                json=signed_login(
+                    telegram_user_id, bot_token=BOT_TOKEN, auth_date=int(time.time())
+                ),
+            )
+            login.raise_for_status()
+            return Portal(http, login.json()["csrf_token"], telegram_user_id)
+
+        yield _log_in

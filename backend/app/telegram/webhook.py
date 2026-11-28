@@ -5,10 +5,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
-from app import drafts
+from app import drafts, review
 from app.identity import resolve_operator
 from app.log import log_context
-from app.telegram.updates import forwarded_content, is_forward, private_message
+from app.telegram.updates import button_press, forwarded_content, is_forward, private_message
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,11 @@ async def telegram_webhook(
         raise HTTPException(status_code=401, detail="Invalid secret token")
 
     update = await request.json()
+    press = button_press(update) if isinstance(update, dict) else None
+    if press is not None:
+        async with request.app.state.sessionmaker() as session:
+            await review.handle_press(session, request.app.state.jobs, press)
+        return {"ok": True}
     incoming = private_message(update) if isinstance(update, dict) else None
     if incoming is None:
         return {"ok": True}
@@ -60,7 +65,7 @@ async def telegram_webhook(
                 return {"ok": True}
             draft_id, status = recorded
             with log_context(draft_id=draft_id):
-                if status == drafts.CONVERTING:
+                if status == drafts.DraftStatus.CONVERTING:
                     await request.app.state.jobs.defer_send_preview(draft_id)
                 logger.info("forward recorded")
     return {"ok": True}

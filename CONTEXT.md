@@ -60,6 +60,10 @@ _Avoid_: Session, cookies, credentials (those are how it is stored, not what it 
 A forwarded post after link conversion and formatting, waiting for the operator's decision. It exists only until it is published or rejected.
 _Avoid_: Post (ambiguous), pending item
 
+**Review summary**:
+The bot's message under a draft's preview in the operator chat. It carries the review buttons (Publish now, Reject) and is edited to show progress and then the result for each destination channel.
+_Avoid_: Status message, control message
+
 **Destination channel**:
 A Telegram channel the operator owns, where the bot publishes.
 _Avoid_: Target, output channel

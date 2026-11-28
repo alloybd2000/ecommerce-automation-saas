@@ -57,6 +57,10 @@ class ChannelNotFound(Exception):
 class TelegramUnavailable(Exception):
     """Telegram did not answer (network error, rate limit, server error); try again later."""
 
+    def __init__(self, error: TelegramError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
 
 class RegistrationRefused(Exception):
     """The channel cannot be registered; `reason` says why, for the operator."""
@@ -132,14 +136,12 @@ async def reverify(
     the result (and the channel's current title and username)."""
     channel = await _own_channel(db, user_id, channel_id)
     chat = await _ask(telegram.get_chat(channel.chat_id))
-    bot = await _ask(telegram.get_chat_member(channel.chat_id, telegram.bot_id)) if chat else None
-    if chat is None or bot is None:
-        channel.status = ChannelStatus.UNREACHABLE
+    if chat is None:
+        record_status(channel, ChannelStatus.UNREACHABLE)
     else:
-        channel.status = ChannelStatus.OK if _can_post(bot) else ChannelStatus.BOT_NOT_ADMIN
+        record_status(channel, await bot_status(telegram, channel.chat_id))
         channel.title = chat.get("title", channel.title)
         channel.username = chat.get("username")
-    channel.last_checked_at = datetime.now(UTC)
     await db.commit()
     return channel
 
@@ -148,6 +150,21 @@ async def remove(db: AsyncSession, *, user_id: uuid.UUID, channel_id: uuid.UUID)
     """Stop publishing to one of the operator's channels."""
     await db.delete(await _own_channel(db, user_id, channel_id))
     await db.commit()
+
+
+def record_status(channel: Channel, status: ChannelStatus) -> None:
+    """What the latest check found; the caller commits."""
+    channel.status = status
+    channel.last_checked_at = datetime.now(UTC)
+
+
+async def bot_status(telegram: TelegramClient, chat_id: int) -> ChannelStatus:
+    """Whether the bot can still post in a registered channel (one Bot API call).
+    Raises TelegramUnavailable when Telegram does not answer."""
+    bot = await _ask(telegram.get_chat_member(chat_id, telegram.bot_id))
+    if bot is None:
+        return ChannelStatus.UNREACHABLE
+    return ChannelStatus.OK if _can_post(bot) else ChannelStatus.BOT_NOT_ADMIN
 
 
 async def _own_channel(db: AsyncSession, user_id: uuid.UUID, channel_id: uuid.UUID) -> Channel:
@@ -166,7 +183,7 @@ async def _ask(call: Awaitable[dict[str, Any]]) -> dict[str, Any] | None:
         return await call
     except TelegramError as error:
         if error.is_transient:
-            raise TelegramUnavailable from error
+            raise TelegramUnavailable(error) from error
         return None
 
 

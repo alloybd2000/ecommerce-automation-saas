@@ -187,7 +187,7 @@ async def test_portal_login_links_the_operator_to_the_bot(
     await send_update(forwarded_post(OPERATOR_TELEGRAM_ID, text="After login"))
     await run_jobs()
 
-    assert [c["text"] for c in fake_telegram.calls("sendMessage")] == ["After login"]
+    assert [c["text"] for c in fake_telegram.posts("sendMessage")] == ["After login"]
 
 
 async def test_portal_learns_which_bot_to_log_in_with(

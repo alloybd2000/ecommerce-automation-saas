@@ -21,6 +21,12 @@ class SentRequest:
     payload: dict[str, Any]
     # False when the fake answered with an error instead of accepting the request.
     delivered: bool
+    # The ID of the message it created, for send methods Telegram accepted.
+    message_id: int | None = None
+
+
+class ProcessCrash(BaseException):
+    """The process dies mid-request (a BaseException, so no handler in the app catches it)."""
 
 
 @dataclass(frozen=True)
@@ -48,6 +54,8 @@ class FakeTelegram:
     _message_ids: Iterator[int] = field(default_factory=lambda: itertools.count(1000))
     _failures: defaultdict[str, deque[_Failure]] = field(default_factory=lambda: defaultdict(deque))
     _arrived: asyncio.Condition = field(default_factory=asyncio.Condition)
+    _crash_after: set[str] = field(default_factory=set)
+    _time_out_after: set[str] = field(default_factory=set)
     channels: dict[int, FakeChannel] = field(default_factory=dict)
 
     @property
@@ -89,6 +97,16 @@ class FakeTelegram:
         """Fail the next `method` request with a network error."""
         self._failures[method].append(_Failure(status=None))
 
+    def crash_after_next(self, method: str) -> None:
+        """Accept the next `method` request, then crash the process before the app hears
+        back: the post went out, but the app never learns it did."""
+        self._crash_after.add(method)
+
+    def time_out_after_next(self, method: str) -> None:
+        """Accept the next `method` request, but let the answer time out: the post went
+        out, and the app cannot tell whether it did."""
+        self._time_out_after.add(method)
+
     async def wait_for(self, method: str) -> list[dict[str, Any]]:
         """Wait until at least one `method` request has been delivered."""
         async with self._arrived:
@@ -99,6 +117,14 @@ class FakeTelegram:
         """Payloads of the `method` requests Telegram accepted."""
         return [r.payload for r in self.requests if r.method == method and r.delivered]
 
+    def review_summaries(self) -> list[SentRequest]:
+        """Messages the bot sent with review buttons (inline buttons carrying callback data)."""
+        return [r for r in self.requests if r.delivered and _has_callback_buttons(r.payload)]
+
+    def posts(self, method: str) -> list[dict[str, Any]]:
+        """Payloads of accepted `method` requests, leaving out review summaries."""
+        return [p for p in self.calls(method) if not _has_callback_buttons(p)]
+
     def attempts(self, method: str) -> int:
         """How many `method` requests arrived, accepted or not."""
         return sum(1 for r in self.requests if r.method == method)
@@ -107,7 +133,8 @@ class FakeTelegram:
         method = request.url.path.rsplit("/", 1)[-1]
         payload = json.loads(request.content) if request.content else {}
         failure = self._failures[method].popleft() if self._failures[method] else None
-        self.requests.append(SentRequest(method, payload, delivered=failure is None))
+        sent = SentRequest(method, payload, delivered=failure is None)
+        self.requests.append(sent)
         async with self._arrived:
             self._arrived.notify_all()
 
@@ -125,9 +152,20 @@ class FakeTelegram:
 
         if method in ("getChat", "getChatMember"):
             return self._chat_method(method, payload)
+        if method == "answerCallbackQuery":
+            return httpx.Response(200, json={"ok": True, "result": True})
 
+        sent.message_id = (
+            payload["message_id"] if method.startswith("edit") else next(self._message_ids)
+        )
+        if method in self._crash_after:
+            self._crash_after.discard(method)
+            raise ProcessCrash(method)
+        if method in self._time_out_after:
+            self._time_out_after.discard(method)
+            raise httpx.ReadTimeout("timed out waiting for Telegram", request=request)
         result = {
-            "message_id": next(self._message_ids),
+            "message_id": sent.message_id,
             "date": 1764230400,
             "chat": {"id": payload.get("chat_id"), "type": "private"},
         }
@@ -171,3 +209,8 @@ def _error(status: int, description: str) -> httpx.Response:
     return httpx.Response(
         status, json={"ok": False, "error_code": status, "description": description}
     )
+
+
+def _has_callback_buttons(payload: dict[str, Any]) -> bool:
+    rows = (payload.get("reply_markup") or {}).get("inline_keyboard") or []
+    return any("callback_data" in button for row in rows for button in row)

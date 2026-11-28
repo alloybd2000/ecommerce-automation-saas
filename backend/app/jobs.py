@@ -98,6 +98,22 @@ class Jobs:
                 "send_preview", queueing_lock=f"send_preview:{draft_id}"
             ).defer_async(draft_id=str(draft_id))
 
+    async def defer_publish(self, draft_id: uuid.UUID) -> None:
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "publish", queueing_lock=f"publish:{draft_id}"
+            ).defer_async(draft_id=str(draft_id))
+
+    async def defer_answer_button(self, callback_query_id: str, notice: str) -> None:
+        await self._app.configure_task("answer_button").defer_async(
+            callback_query_id=callback_query_id, notice=notice
+        )
+
+    async def defer_edit_message(self, chat_id: int, message_id: int, text: str) -> None:
+        await self._app.configure_task("edit_message").defer_async(
+            chat_id=chat_id, message_id=message_id, text=text
+        )
+
     async def _supervise_worker(self) -> None:
         """Keep the worker running, restarting it with backoff if it crashes
         (for example when the database connection drops)."""

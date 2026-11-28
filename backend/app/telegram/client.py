@@ -17,6 +17,7 @@ class TelegramError(Exception):
         description: str,
         *,
         retry_after: float | None = None,
+        outcome_unknown: bool = False,
     ) -> None:
         super().__init__(f"{method} failed ({status_code or 'network'}): {description}")
         self.method = method
@@ -25,6 +26,9 @@ class TelegramError(Exception):
         self.description = description
         # Seconds Telegram asks to wait before trying again (429 responses).
         self.retry_after = retry_after
+        # The request reached Telegram but no answer came back (a read timeout, a dropped
+        # connection): it may have taken effect, so sending it again may repeat it.
+        self.outcome_unknown = outcome_unknown
 
     @property
     def is_transient(self) -> bool:
@@ -41,12 +45,34 @@ class TelegramClient:
         self.bot_id = int(token.split(":", 1)[0])
 
     async def send_message(
-        self, chat_id: int, text: str, entities: list[dict[str, Any]] | None = None
+        self,
+        chat_id: int,
+        text: str,
+        entities: list[dict[str, Any]] | None = None,
+        *,
+        reply_markup: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if entities:
             payload["entities"] = entities
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
         return await self._call("sendMessage", payload)
+
+    async def edit_message_text(self, chat_id: int, message_id: int, text: str) -> dict[str, Any]:
+        """Replace a message's text. Its inline buttons are removed."""
+        return await self._call(
+            "editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text}
+        )
+
+    async def answer_callback_query(
+        self, callback_query_id: str, text: str | None = None
+    ) -> dict[str, Any]:
+        """Acknowledge a button press, with an optional short notice for the presser."""
+        payload: dict[str, Any] = {"callback_query_id": callback_query_id}
+        if text:
+            payload["text"] = text
+        return await self._call("answerCallbackQuery", payload)
 
     async def send_media(
         self,
@@ -85,7 +111,10 @@ class TelegramClient:
         try:
             response = await self._http.post(f"{self._base}/{method}", json=payload)
         except httpx.TransportError as exc:
-            raise TelegramError(method, None, repr(exc)) from exc
+            never_sent = isinstance(
+                exc, httpx.ConnectError | httpx.ConnectTimeout | httpx.PoolTimeout
+            )
+            raise TelegramError(method, None, repr(exc), outcome_unknown=not never_sent) from exc
         try:
             body = response.json()
         except ValueError:

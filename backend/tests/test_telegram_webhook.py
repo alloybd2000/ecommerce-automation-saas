@@ -41,7 +41,7 @@ async def test_operator_forward_comes_back_as_a_preview_of_the_post(
     await run_jobs()
 
     assert response.status_code == 200
-    assert fake_telegram.calls("sendMessage") == [
+    assert fake_telegram.posts("sendMessage") == [
         {"chat_id": operator, "text": "Deal! Grab it", "entities": entities}
     ]
 
@@ -61,7 +61,7 @@ async def test_photo_forward_comes_back_with_the_same_photo_and_caption(
     )
     await run_jobs()
 
-    assert [r.method for r in fake_telegram.requests] == ["sendPhoto"]
+    assert fake_telegram.posts("sendMessage") == []
     assert fake_telegram.calls("sendPhoto") == [
         {
             "chat_id": operator,
@@ -93,7 +93,7 @@ async def test_telegram_redelivering_an_update_sends_one_preview(
     await send_update(update)
     await run_jobs()
 
-    assert len(fake_telegram.calls("sendMessage")) == 1
+    assert len(fake_telegram.posts("sendMessage")) == 1
 
 
 async def test_forward_of_an_unsupported_kind_is_ignored_without_failing(
@@ -132,4 +132,4 @@ async def test_new_forward_reusing_an_old_update_id_still_gets_a_preview(
             await asyncio.sleep(1.1)
             await forward("New deal")
 
-    assert [c["text"] for c in fake_telegram.calls("sendMessage")] == ["Old deal", "New deal"]
+    assert [c["text"] for c in fake_telegram.posts("sendMessage")] == ["Old deal", "New deal"]

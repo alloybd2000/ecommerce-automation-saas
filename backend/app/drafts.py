@@ -3,22 +3,28 @@
 import logging
 import uuid
 from datetime import timedelta
+from enum import StrEnum
 
-import procrastinate
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.jobs import tasks
-from app.log import log_context
 from app.models import Draft, TelegramUpdate
 from app.telegram.client import TelegramClient
 from app.telegram.updates import ForwardedContent
 
 logger = logging.getLogger(__name__)
 
-CONVERTING = "converting"
-READY = "ready"
+
+class DraftStatus(StrEnum):
+    CONVERTING = "converting"
+    READY = "ready"
+    PUBLISHING = "publishing"
+    # Final states, logged as the draft is deleted.
+    PUBLISHED = "published"
+    PARTIALLY_PUBLISHED = "partially_published"
+    FAILED = "failed"
+    REJECTED = "rejected"
 
 
 async def record_forward(
@@ -63,7 +69,7 @@ async def record_forward(
         user_id=user_id,
         operator_chat_id=operator_chat_id,
         forwarded_content=content.to_json(),
-        status=CONVERTING,
+        status=DraftStatus.CONVERTING,
     )
     session.add(draft)
     await session.flush()
@@ -76,8 +82,9 @@ async def record_forward(
     return draft.id, draft.status
 
 
-async def send_preview(telegram: TelegramClient, chat_id: int, content: ForwardedContent) -> int:
-    """Send the draft to the operator chat as it will be published. Returns the message ID."""
+async def send_post(telegram: TelegramClient, chat_id: int, content: ForwardedContent) -> int:
+    """Send a draft's post to a chat: as the preview to the operator chat, and as the
+    published post to a destination channel. Returns the message ID."""
     if content.media is not None:
         sent = await telegram.send_media(
             chat_id,
@@ -89,26 +96,3 @@ async def send_preview(telegram: TelegramClient, chat_id: int, content: Forwarde
     else:
         sent = await telegram.send_message(chat_id, content.text or "", content.entities)
     return int(sent["message_id"])
-
-
-# Retries follow the jobs' shared policy (app.jobs.TransientErrorRetry).
-@tasks.task(name="send_preview", pass_context=True)
-async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> None:
-    sessionmaker: async_sessionmaker[AsyncSession] = context.additional_context["sessionmaker"]
-    telegram: TelegramClient = context.additional_context["telegram"]
-    with log_context(draft_id=draft_id):
-        async with sessionmaker() as session:
-            draft = await session.get(Draft, uuid.UUID(draft_id), with_for_update=True)
-            if draft is None or draft.status != CONVERTING:
-                logger.info("preview skipped, draft not waiting for a preview")
-                return
-            with log_context(operator_id=draft.user_id):
-                message_id = await send_preview(
-                    telegram,
-                    draft.operator_chat_id,
-                    ForwardedContent.from_json(draft.forwarded_content),
-                )
-                draft.preview_message_ids = [message_id]
-                draft.status = READY
-                await session.commit()
-                logger.info("preview sent")

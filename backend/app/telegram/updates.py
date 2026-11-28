@@ -39,6 +39,26 @@ class ForwardedContent:
         )
 
 
+@dataclass(frozen=True)
+class ButtonPress:
+    """An inline button pressed under one of the bot's messages."""
+
+    callback_query_id: str
+    presser_id: int
+    data: str
+
+
+def button_press(update: dict[str, Any]) -> ButtonPress | None:
+    query = update.get("callback_query")
+    if not isinstance(query, dict) or "id" not in query or "id" not in (query.get("from") or {}):
+        return None
+    return ButtonPress(
+        callback_query_id=str(query["id"]),
+        presser_id=int(query["from"]["id"]),
+        data=str(query.get("data") or ""),
+    )
+
+
 def private_message(update: dict[str, Any]) -> IncomingMessage | None:
     """The private-chat message carried by an update, if any."""
     message = update.get("message")

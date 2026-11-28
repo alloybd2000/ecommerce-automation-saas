@@ -30,6 +30,7 @@ async def test_forward_queued_before_a_restart_is_previewed_after_it(
     )
     async with after_restart.router.lifespan_context(after_restart):
         async with asyncio.timeout(5):
-            previews = await fake_telegram.wait_for("sendMessage")
+            await fake_telegram.wait_for("sendMessage")
+    previews = fake_telegram.posts("sendMessage")
 
     assert previews == [{"chat_id": OPERATOR_TELEGRAM_ID, "text": "Deal before restart"}]
