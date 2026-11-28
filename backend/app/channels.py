@@ -1,0 +1,188 @@
+"""The channel registry: an operator's destination channels and whether the bot can post
+in them."""
+
+import re
+import uuid
+from collections.abc import Awaitable
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Channel
+from app.telegram.client import TelegramClient, TelegramError
+
+UNREACHABLE = (
+    "The bot can't reach this channel. Check the @username or chat ID, and that the bot "
+    "is in the channel as an admin."
+)
+
+BOT_CANNOT_POST = (
+    "The bot isn't an admin of this channel with the right to post messages. Add the bot "
+    "as an admin with “Post messages”, then try again."
+)
+
+OPERATOR_CANNOT_POST = (
+    "You aren't an admin of this channel with the right to post messages, so you can't "
+    "register it. Only the channel's own admins can."
+)
+
+
+NOT_A_CHANNEL_REFERENCE = "Enter the channel's @username or chat ID (such as -1001234567890)."
+ALREADY_REGISTERED = "This channel is already registered."
+NOT_A_CHANNEL = (
+    "This is not a channel. The bot publishes only to Telegram channels, not to groups or "
+    "private chats."
+)
+
+# Telegram usernames: 5-32 characters, letters, digits and underscores, starting with a
+# letter. Chat IDs: integers (channels' are negative, -100…).
+_USERNAME = re.compile(r"@?([A-Za-z][A-Za-z0-9_]{4,31})")
+_CHAT_ID = re.compile(r"-?\d{1,20}")
+
+
+class AlreadyRegistered(Exception):
+    """The operator has already registered this channel."""
+
+    reason = ALREADY_REGISTERED
+
+
+class ChannelNotFound(Exception):
+    """No such channel among this operator's channels."""
+
+
+class TelegramUnavailable(Exception):
+    """Telegram did not answer (network error, rate limit, server error); try again later."""
+
+
+class RegistrationRefused(Exception):
+    """The channel cannot be registered; `reason` says why, for the operator."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ChannelStatus(StrEnum):
+    OK = "ok"
+    BOT_NOT_ADMIN = "bot_not_admin"
+    UNREACHABLE = "unreachable"
+
+
+async def list_channels(db: AsyncSession, user_id: uuid.UUID) -> list[Channel]:
+    return list(
+        await db.scalars(
+            select(Channel).where(Channel.user_id == user_id).order_by(Channel.created_at)
+        )
+    )
+
+
+async def register(
+    db: AsyncSession,
+    telegram: TelegramClient,
+    *,
+    user_id: uuid.UUID,
+    operator_telegram_id: int,
+    channel: str,
+) -> Channel:
+    """Register a channel for an operator. Both the bot and the operator must be admins
+    who can post there, so that nobody can publish into a channel that is not theirs."""
+    chat = await _ask(telegram.get_chat(parse_reference(channel)))
+    if chat is None:
+        raise RegistrationRefused(UNREACHABLE)
+    if chat.get("type") != "channel":
+        raise RegistrationRefused(NOT_A_CHANNEL)
+    bot = await _ask(telegram.get_chat_member(chat["id"], telegram.bot_id))
+    if bot is None:
+        raise RegistrationRefused(UNREACHABLE)
+    if not _can_post(bot):
+        raise RegistrationRefused(BOT_CANNOT_POST)
+    operator = await _ask(telegram.get_chat_member(chat["id"], operator_telegram_id))
+    if operator is None:
+        raise RegistrationRefused(UNREACHABLE)
+    if not _can_post(operator):
+        raise RegistrationRefused(OPERATOR_CANNOT_POST)
+    row: Channel | None = await db.scalar(
+        insert(Channel)
+        .values(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            chat_id=chat["id"],
+            title=chat.get("title", ""),
+            username=chat.get("username"),
+            status=ChannelStatus.OK,
+            last_checked_at=datetime.now(UTC),
+        )
+        .on_conflict_do_nothing(index_elements=[Channel.user_id, Channel.chat_id])
+        .returning(Channel)
+    )
+    await db.commit()
+    if row is None:
+        raise AlreadyRegistered
+    return row
+
+
+async def reverify(
+    db: AsyncSession, telegram: TelegramClient, *, user_id: uuid.UUID, channel_id: uuid.UUID
+) -> Channel:
+    """Check again whether the bot can post in one of the operator's channels, and record
+    the result (and the channel's current title and username)."""
+    channel = await _own_channel(db, user_id, channel_id)
+    chat = await _ask(telegram.get_chat(channel.chat_id))
+    bot = await _ask(telegram.get_chat_member(channel.chat_id, telegram.bot_id)) if chat else None
+    if chat is None or bot is None:
+        channel.status = ChannelStatus.UNREACHABLE
+    else:
+        channel.status = ChannelStatus.OK if _can_post(bot) else ChannelStatus.BOT_NOT_ADMIN
+        channel.title = chat.get("title", channel.title)
+        channel.username = chat.get("username")
+    channel.last_checked_at = datetime.now(UTC)
+    await db.commit()
+    return channel
+
+
+async def remove(db: AsyncSession, *, user_id: uuid.UUID, channel_id: uuid.UUID) -> None:
+    """Stop publishing to one of the operator's channels."""
+    await db.delete(await _own_channel(db, user_id, channel_id))
+    await db.commit()
+
+
+async def _own_channel(db: AsyncSession, user_id: uuid.UUID, channel_id: uuid.UUID) -> Channel:
+    channel = await db.scalar(
+        select(Channel).where(Channel.id == channel_id, Channel.user_id == user_id)
+    )
+    if channel is None:
+        raise ChannelNotFound
+    return channel
+
+
+async def _ask(call: Awaitable[dict[str, Any]]) -> dict[str, Any] | None:
+    """Telegram's answer, or None when it refuses (the chat is gone, or the bot cannot see
+    it). Raises TelegramUnavailable when Telegram does not answer."""
+    try:
+        return await call
+    except TelegramError as error:
+        if error.is_transient:
+            raise TelegramUnavailable from error
+        return None
+
+
+def parse_reference(typed: str) -> int | str:
+    """The chat ID or "@username" the operator typed, as Telegram's `chat_id` takes it."""
+    typed = typed.strip()
+    if _CHAT_ID.fullmatch(typed):
+        return int(typed)
+    if match := _USERNAME.fullmatch(typed):
+        return f"@{match.group(1)}"
+    raise RegistrationRefused(NOT_A_CHANNEL_REFERENCE)
+
+
+def _can_post(member: dict[str, Any]) -> bool:
+    """A ChatMember who may post in a channel: its creator, or an admin with post rights."""
+    status = member.get("status")
+    return status == "creator" or (
+        status == "administrator" and member.get("can_post_messages") is True
+    )

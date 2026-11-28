@@ -9,6 +9,7 @@ from app.db import create_engine, create_sessionmaker
 from app.health import router as health_router
 from app.jobs import Jobs
 from app.portal.api import router as portal_router
+from app.portal.channels import router as channels_router
 from app.telegram.client import TelegramClient
 from app.telegram.webhook import router as telegram_router
 
@@ -29,6 +30,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.engine = engine
         app.state.sessionmaker = sessionmaker
         app.state.jobs = jobs
+        app.state.telegram = telegram
         if settings.jobs_run_worker:
             jobs.start_worker()
         try:
@@ -43,4 +45,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health_router)
     app.include_router(telegram_router)
     app.include_router(portal_router)
+    app.include_router(channels_router)
     return app

@@ -37,6 +37,8 @@ class TelegramClient:
     def __init__(self, http: httpx.AsyncClient, *, api_base: str, token: str) -> None:
         self._http = http
         self._base = f"{api_base}/bot{token}"
+        # A bot token starts with the bot's own Telegram user ID.
+        self.bot_id = int(token.split(":", 1)[0])
 
     async def send_message(
         self, chat_id: int, text: str, entities: list[dict[str, Any]] | None = None
@@ -61,6 +63,13 @@ class TelegramClient:
         if caption_entities:
             payload["caption_entities"] = caption_entities
         return await self._call(SUPPORTED_MEDIA[kind].send_method, payload)
+
+    async def get_chat(self, chat_id: int | str) -> dict[str, Any]:
+        """`chat_id` is a numeric ID or a public "@username"."""
+        return await self._call("getChat", {"chat_id": chat_id})
+
+    async def get_chat_member(self, chat_id: int, user_id: int) -> dict[str, Any]:
+        return await self._call("getChatMember", {"chat_id": chat_id, "user_id": user_id})
 
     async def set_webhook(self, url: str, secret_token: str) -> dict[str, Any]:
         return await self._call(

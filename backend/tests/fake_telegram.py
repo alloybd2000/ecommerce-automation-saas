@@ -31,6 +31,16 @@ class _Failure:
 
 
 @dataclass
+class FakeChannel:
+    chat_id: int
+    title: str
+    username: str | None
+    type: str = "channel"
+    # Telegram user ID -> ChatMember object (without "user"); absent means "left".
+    members: dict[int, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
 class FakeTelegram:
     api_base: str
     token: str
@@ -38,6 +48,31 @@ class FakeTelegram:
     _message_ids: Iterator[int] = field(default_factory=lambda: itertools.count(1000))
     _failures: defaultdict[str, deque[_Failure]] = field(default_factory=lambda: defaultdict(deque))
     _arrived: asyncio.Condition = field(default_factory=asyncio.Condition)
+    channels: dict[int, FakeChannel] = field(default_factory=dict)
+
+    @property
+    def bot_id(self) -> int:
+        return int(self.token.split(":", 1)[0])
+
+    def add_channel(
+        self, chat_id: int, *, title: str, username: str | None = None, type: str = "channel"
+    ) -> None:
+        """A Telegram chat (a channel unless `type` says otherwise) that exists. Without a
+        username it is private. Nobody is a member until `set_member`."""
+        self.channels[chat_id] = FakeChannel(chat_id, title, username, type)
+
+    def set_member(
+        self, chat_id: int, user_id: int, status: str, *, can_post_messages: bool = True
+    ) -> None:
+        """Make `user_id` a member of the channel: "creator", "administrator", "member",
+        "left" or "kicked". Administrators post only with `can_post_messages`."""
+        member: dict[str, Any] = {"status": status}
+        if status == "administrator":
+            member["can_post_messages"] = can_post_messages
+        self.channels[chat_id].members[user_id] = member
+
+    def delete_channel(self, chat_id: int) -> None:
+        del self.channels[chat_id]
 
     def install(self, router: respx.MockRouter) -> None:
         router.route(url__startswith=f"{self.api_base}/bot{self.token}/").mock(
@@ -88,9 +123,51 @@ class FakeTelegram:
                 body["parameters"] = {"retry_after": failure.retry_after}
             return httpx.Response(failure.status, json=body)
 
+        if method in ("getChat", "getChatMember"):
+            return self._chat_method(method, payload)
+
         result = {
             "message_id": next(self._message_ids),
             "date": 1764230400,
             "chat": {"id": payload.get("chat_id"), "type": "private"},
         }
         return httpx.Response(200, json={"ok": True, "result": result})
+
+    def _find_channel(self, chat_id: int | str) -> FakeChannel | None:
+        if isinstance(chat_id, str) and chat_id.startswith("@"):
+            return next(
+                (c for c in self.channels.values() if c.username == chat_id[1:]),
+                None,
+            )
+        return self.channels.get(int(chat_id))
+
+    def _chat_method(self, method: str, payload: dict[str, Any]) -> httpx.Response:
+        # As Telegram answers: a chat the bot cannot see (missing, or private without the
+        # bot in it) is "not found", and only an administrator bot may look at members.
+        channel = self._find_channel(payload["chat_id"])
+        bot = channel.members.get(self.bot_id, {"status": "left"}) if channel else {}
+        if channel is None or (channel.username is None and bot["status"] == "left"):
+            return _error(400, "Bad Request: chat not found")
+        if bot["status"] == "kicked":
+            return _error(403, "Forbidden: bot was kicked from the channel chat")
+        if method == "getChat":
+            chat: dict[str, Any] = {
+                "id": channel.chat_id,
+                "type": channel.type,
+                "title": channel.title,
+            }
+            if channel.username:
+                chat["username"] = channel.username
+            return httpx.Response(200, json={"ok": True, "result": chat})
+        user_id = int(payload["user_id"])
+        if user_id != self.bot_id and bot["status"] not in ("creator", "administrator"):
+            return _error(400, "Bad Request: member list is inaccessible")
+        member = channel.members.get(user_id, {"status": "left"})
+        result = {**member, "user": {"id": user_id, "is_bot": user_id == self.bot_id}}
+        return httpx.Response(200, json={"ok": True, "result": result})
+
+
+def _error(status: int, description: str) -> httpx.Response:
+    return httpx.Response(
+        status, json={"ok": False, "error_code": status, "description": description}
+    )

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api, type Me, type TelegramLoginData } from "./api";
+import { Channels } from "./Channels";
 import { TelegramLoginButton } from "./TelegramLoginButton";
 
 type State =
@@ -55,7 +56,9 @@ export function App() {
 
   return (
     <main className="min-h-screen bg-slate-50 text-slate-900 flex items-center justify-center p-4">
-      <div className="w-full max-w-sm rounded-2xl bg-white p-8 shadow-sm ring-1 ring-slate-200">
+      <div
+        className={`w-full ${state.kind === "logged-in" ? "max-w-2xl" : "max-w-sm"} rounded-2xl bg-white p-8 shadow-sm ring-1 ring-slate-200`}
+      >
         <h1 className="text-xl font-semibold">Affiliate Portal</h1>
 
         {state.kind === "loading" && <p className="mt-4 text-slate-500">Loading…</p>}
@@ -93,6 +96,8 @@ export function App() {
             >
               Log out
             </button>
+            <hr className="border-slate-200" />
+            <Channels csrfToken={state.me.csrf_token} />
           </div>
         )}
       </div>

@@ -70,7 +70,7 @@ def require_json(content_type: Annotated[str | None, Header()] = None) -> None:
     """Only JSON bodies: a cross-site form can post form or text bodies without a CORS
     preflight, but not JSON. This stops another site logging the operator in as someone else."""
     if (content_type or "").split(";")[0].strip().lower() != "application/json":
-        raise HTTPException(status_code=415, detail="Send the login as application/json")
+        raise HTTPException(status_code=415, detail="Send the request as application/json")
 
 
 @router.post("/auth/telegram", dependencies=[Depends(require_json)])

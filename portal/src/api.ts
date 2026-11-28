@@ -8,6 +8,18 @@ export type Me = {
   csrf_token: string;
 };
 
+export type ChannelStatus = "ok" | "bot_not_admin" | "unreachable";
+
+/** A destination channel: a Telegram channel of the operator's where the bot publishes. */
+export type Channel = {
+  id: string;
+  chat_id: number;
+  title: string;
+  username: string | null;
+  status: ChannelStatus;
+  last_checked_at: string;
+};
+
 export type TelegramLoginData = Record<string, string | number>;
 
 export class ApiError extends Error {
@@ -43,6 +55,28 @@ export const api = {
   logOut: (csrfToken: string) =>
     request<void>("/api/auth/logout", {
       method: "POST",
+      headers: { "X-CSRF-Token": csrfToken },
+    }),
+
+  channels: () => request<Channel[]>("/api/channels"),
+
+  /** `channel` is an @username or chat ID, as the operator typed it. */
+  registerChannel: (csrfToken: string, channel: string) =>
+    request<Channel>("/api/channels", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      body: JSON.stringify({ channel }),
+    }),
+
+  reverifyChannel: (csrfToken: string, id: string) =>
+    request<Channel>(`/api/channels/${encodeURIComponent(id)}/verify`, {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrfToken },
+    }),
+
+  removeChannel: (csrfToken: string, id: string) =>
+    request<void>(`/api/channels/${encodeURIComponent(id)}`, {
+      method: "DELETE",
       headers: { "X-CSRF-Token": csrfToken },
     }),
 };

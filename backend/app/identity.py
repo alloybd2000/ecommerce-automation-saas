@@ -33,6 +33,16 @@ async def resolve_operator(session: AsyncSession, telegram_user_id: int) -> uuid
     )
 
 
+async def telegram_user_id_of(session: AsyncSession, user_id: uuid.UUID) -> int | None:
+    """The Telegram account an operator logs in with."""
+    provider_user_id = await session.scalar(
+        select(LoginIdentity.provider_user_id).where(
+            LoginIdentity.user_id == user_id, LoginIdentity.provider == TELEGRAM
+        )
+    )
+    return int(provider_user_id) if provider_user_id is not None else None
+
+
 @dataclass(frozen=True)
 class TelegramLogin:
     """A Telegram account proving who it is (via the portal's Login Widget)."""
