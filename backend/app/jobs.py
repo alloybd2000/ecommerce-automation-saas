@@ -109,6 +109,15 @@ class Jobs:
                 "send_preview", queueing_lock=f"send_preview:{draft_id}"
             ).defer_async(draft_id=str(draft_id))
 
+    async def defer_flush_album(self, draft_id: uuid.UUID, *, in_seconds: float) -> None:
+        # One waiting flush per album: later parts find it queued already.
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "flush_album",
+                queueing_lock=f"flush_album:{draft_id}",
+                schedule_in={"seconds": in_seconds},
+            ).defer_async(draft_id=str(draft_id))
+
     async def defer_publish(
         self, draft_id: uuid.UUID, *, announce: bool = False, in_seconds: float = 0
     ) -> None:

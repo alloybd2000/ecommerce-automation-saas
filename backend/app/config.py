@@ -35,6 +35,20 @@ class Settings(DatabaseSettings):
     # Portal sessions last this long (they survive browser restarts).
     portal_session_days: int = 30
 
+    # A forwarded album arrives as one message per item. Its parts become one draft once
+    # none has arrived for `album_quiet_seconds`, or `album_max_wait_seconds` after the
+    # first, whichever comes first.
+    album_quiet_seconds: float = 2.0
+    album_max_wait_seconds: float = 10.0
+
+    # Publishing rate limits (Telegram's guidance): per channel, one message per interval
+    # and at most so many per window (an album counts once per item); and an overall
+    # rate for the shared bot, which serves every operator.
+    publishing_channel_interval_seconds: float = 1.0
+    publishing_channel_max_per_window: int = 20
+    publishing_channel_window_seconds: float = 60.0
+    publishing_bot_max_per_second: int = 25
+
     # A delivery still being sent after this long was interrupted (its process died): no
     # send takes longer, as Bot API calls time out after 10 s. Until then, another
     # process (the old one, during a deploy) may still be making it.

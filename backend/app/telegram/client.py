@@ -1,10 +1,11 @@
 """A thin client for the Telegram Bot API methods the system uses."""
 
+from collections.abc import Sequence
 from typing import Any
 
 import httpx
 
-from app.telegram.media import SUPPORTED_MEDIA
+from app.telegram.media import SUPPORTED_MEDIA, Media
 
 
 class TelegramError(Exception):
@@ -36,6 +37,23 @@ class TelegramError(Exception):
         or a server error (often from a proxy in front of Telegram, after the request
         was passed on). Sending it again may repeat it."""
         return self.outcome_unknown or (self.status_code or 0) >= 500
+
+    @property
+    def bot_lost_the_chat(self) -> bool:
+        """Telegram refused because the bot was removed or blocked, or the chat is gone.
+        Telegram tells these apart only in the description's wording."""
+        return not self.is_transient and (
+            self.status_code == 403 or "chat not found" in self.description.lower()
+        )
+
+    @property
+    def bot_lacks_rights(self) -> bool:
+        """Telegram refused because the bot may not post there (it is no longer an admin,
+        or lost the right to post)."""
+        description = self.description.lower()
+        return self.status_code == 400 and any(
+            words in description for words in ("not enough rights", "administrator rights")
+        )
 
     @property
     def is_transient(self) -> bool:
@@ -89,13 +107,35 @@ class TelegramClient:
         file_id: str,
         caption: str | None = None,
         caption_entities: list[dict[str, Any]] | None = None,
+        reply_markup: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"chat_id": chat_id, kind: file_id}
         if caption:
             payload["caption"] = caption
         if caption_entities:
             payload["caption_entities"] = caption_entities
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
         return await self._call(SUPPORTED_MEDIA[kind].send_method, payload)
+
+    async def send_media_group(
+        self,
+        chat_id: int,
+        media: Sequence[Media],
+        *,
+        caption: str | None = None,
+        caption_entities: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Send an album, with the caption on its first item. Returns the sent messages.
+        (Telegram allows no buttons on an album.)"""
+        items: list[dict[str, Any]] = [{"type": m.kind, "media": m.file_id} for m in media]
+        if caption:
+            items[0]["caption"] = caption
+            if caption_entities:
+                items[0]["caption_entities"] = caption_entities
+        sent = await self._call("sendMediaGroup", {"chat_id": chat_id, "media": items})
+        messages: list[dict[str, Any]] = sent["result"]
+        return messages
 
     async def get_chat(self, chat_id: int | str) -> dict[str, Any]:
         """`chat_id` is a numeric ID or a public "@username"."""

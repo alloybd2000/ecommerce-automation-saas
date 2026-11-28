@@ -14,6 +14,10 @@ _Avoid_: User, admin, customer, tenant
 A Telegram post the operator forwards to the bot; the only way content enters the system.
 _Avoid_: Ingested message, source post, scraped post
 
+**Album**:
+Several photos or videos posted together, which Telegram delivers as one message per item sharing a media group ID. A forwarded album becomes one draft once its parts stop arriving, and is published as one media group.
+_Avoid_: Gallery, media group (that is Telegram's name for how it is sent)
+
 **Operator chat**:
 The private Telegram chat between the operator and the bot. Posts are forwarded into it, draft previews and review buttons come back in it, and alerts arrive in it.
 _Avoid_: Notification chat, DM

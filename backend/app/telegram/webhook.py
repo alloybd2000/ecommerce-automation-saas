@@ -5,10 +5,16 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
-from app import drafts, review
+from app import albums, drafts, review
 from app.identity import resolve_operator
 from app.log import log_context
-from app.telegram.updates import button_press, forwarded_content, is_forward, private_message
+from app.telegram.updates import (
+    button_press,
+    forwarded_content,
+    is_forward,
+    media_group_id,
+    private_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,13 +58,26 @@ async def telegram_webhook(
                 return {"ok": True}
 
             settings = request.app.state.settings
+            dedup_window = timedelta(seconds=settings.telegram_update_dedup_window_seconds)
+            group = media_group_id(incoming.message)
+            if group is not None:
+                await albums.receive_part(
+                    session,
+                    request.app.state.jobs,
+                    settings,
+                    user_id=user_id,
+                    incoming=incoming,
+                    media_group_id=group,
+                    content=content,
+                )
+                return {"ok": True}
             recorded = await drafts.record_forward(
                 session,
                 user_id=user_id,
                 update_id=incoming.update_id,
                 operator_chat_id=incoming.chat_id,
                 content=content,
-                dedup_window=timedelta(seconds=settings.telegram_update_dedup_window_seconds),
+                dedup_window=dedup_window,
             )
             if recorded is None:
                 logger.info("ignored redelivered update whose draft is gone")

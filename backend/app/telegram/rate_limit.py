@@ -1,0 +1,84 @@
+"""Keeping publishing within Telegram's limits: per channel, at most one message per
+interval and so many per window (an album counts once per item), and an overall rate for
+the shared bot.
+
+The limits are kept in memory, per process: there is one web service (ADR-0002). During
+a deploy the old and new process overlap briefly and each keeps its own count, which can
+overshoot for a moment; Telegram then answers 429, which is waited out and retried.
+"""
+
+import time
+from collections import defaultdict, deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Self
+
+from app.config import Settings
+
+
+@dataclass(frozen=True)
+class Limits:
+    channel_interval_seconds: float
+    channel_max_per_window: int
+    channel_window_seconds: float
+    bot_max_per_second: int
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> Self:
+        return cls(
+            channel_interval_seconds=settings.publishing_channel_interval_seconds,
+            channel_max_per_window=settings.publishing_channel_max_per_window,
+            channel_window_seconds=settings.publishing_channel_window_seconds,
+            bot_max_per_second=settings.publishing_bot_max_per_second,
+        )
+
+
+@dataclass
+class SendRateLimiter:
+    """Ask `delay` how long a post must wait, and `take` its slots right before sending.
+    Both are synchronous, so nothing can slip in between them on the event loop."""
+
+    limits: Limits
+    clock: Callable[[], float] = time.monotonic
+    # When each channel may next receive a message.
+    _next_allowed: dict[int, float] = field(default_factory=dict)
+    # When each recent item went out: per channel, and for the whole bot.
+    _channel_sent: defaultdict[int, deque[float]] = field(
+        default_factory=lambda: defaultdict(deque)
+    )
+    _bot_sent: deque[float] = field(default_factory=deque)
+
+    def delay(self, chat_id: int, items: int = 1) -> float:
+        """Seconds until `chat_id` may receive a post of `items` messages (0: now)."""
+        now = self.clock()
+        limits = self.limits
+        return max(
+            self._next_allowed.get(chat_id, now) - now,
+            _window_wait(
+                self._channel_sent[chat_id],
+                now,
+                limits.channel_window_seconds,
+                limits.channel_max_per_window,
+                items,
+            ),
+            _window_wait(self._bot_sent, now, 1.0, limits.bot_max_per_second, items),
+            0.0,
+        )
+
+    def take(self, chat_id: int, items: int = 1) -> None:
+        """Count a post of `items` messages to `chat_id` as sent now."""
+        now = self.clock()
+        self._channel_sent[chat_id].extend([now] * items)
+        self._bot_sent.extend([now] * items)
+        self._next_allowed[chat_id] = now + items * self.limits.channel_interval_seconds
+
+
+def _window_wait(sent: deque[float], now: float, window: float, limit: int, items: int) -> float:
+    """How long until `items` more fit in the window (`sent` is in time order)."""
+    while sent and sent[0] <= now - window:
+        sent.popleft()
+    # An album larger than the whole window's allowance waits only for an empty window.
+    room_needed = len(sent) + min(items, limit) - limit
+    if room_needed <= 0:
+        return 0.0
+    return sent[room_needed - 1] + window - now

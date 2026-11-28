@@ -6,6 +6,7 @@ Tests assert on what reached Telegram, never on how the app got there.
 import asyncio
 import itertools
 import json
+import time
 from collections import defaultdict, deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -23,6 +24,8 @@ class SentRequest:
     delivered: bool
     # The ID of the message it created, for send methods Telegram accepted.
     message_id: int | None = None
+    # When it arrived (time.monotonic()).
+    at: float = field(default_factory=time.monotonic)
 
 
 class ProcessCrash(BaseException):
@@ -174,6 +177,16 @@ class FakeTelegram:
         if method in self._time_out_after:
             self._time_out_after.discard(method)
             raise httpx.ReadTimeout("timed out waiting for Telegram", request=request)
+        if method == "sendMediaGroup":
+            messages = [
+                {
+                    "message_id": sent.message_id if i == 0 else next(self._message_ids),
+                    "date": 1764230400,
+                    "chat": {"id": payload.get("chat_id"), "type": "private"},
+                }
+                for i in range(len(payload["media"]))
+            ]
+            return httpx.Response(200, json={"ok": True, "result": messages})
         result = {
             "message_id": sent.message_id,
             "date": 1764230400,

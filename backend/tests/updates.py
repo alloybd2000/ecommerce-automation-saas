@@ -14,10 +14,14 @@ def forwarded_post(
     photo_file_ids: list[str] | None = None,
     caption: str | None = None,
     caption_entities: list[dict[str, Any]] | None = None,
+    reply_markup: dict[str, Any] | None = None,
+    media_group_id: str | None = None,
+    video_file_id: str | None = None,
+    message_id: int = 42,
     update_id: int | None = None,
 ) -> dict[str, Any]:
     message: dict[str, Any] = {
-        "message_id": 42,
+        "message_id": message_id,
         "date": 1764230400,
         "chat": {"id": from_user_id, "type": "private", "first_name": "Op"},
         "from": {"id": from_user_id, "is_bot": False, "first_name": "Op"},
@@ -38,6 +42,12 @@ def forwarded_post(
             {"file_id": fid, "file_unique_id": f"u{i}", "width": 90 * (i + 1), "height": 90}
             for i, fid in enumerate(photo_file_ids)
         ]
+    if video_file_id is not None:
+        message["video"] = {"file_id": video_file_id, "file_unique_id": "v", "duration": 5}
+    if reply_markup is not None:
+        message["reply_markup"] = reply_markup
+    if media_group_id is not None:
+        message["media_group_id"] = media_group_id
     if caption is not None:
         message["caption"] = caption
     if caption_entities is not None:
@@ -73,3 +83,30 @@ def button_press(
             "data": callback_data,
         },
     }
+
+
+def forwarded_album(
+    from_user_id: int,
+    file_ids: list[str],
+    *,
+    media_group_id: str = "album-1",
+    captions: dict[int, str] | None = None,
+    caption_entities: dict[int, list[dict[str, Any]]] | None = None,
+    first_message_id: int = 100,
+) -> list[dict[str, Any]]:
+    """The updates Telegram sends for a forwarded album of photos: one message per item,
+    sharing a media group ID. `captions` maps an item's index to its caption (usually only
+    the first has one)."""
+    captions = captions or {}
+    caption_entities = caption_entities or {}
+    return [
+        forwarded_post(
+            from_user_id,
+            photo_file_ids=[file_id],
+            media_group_id=media_group_id,
+            message_id=first_message_id + i,
+            caption=captions.get(i),
+            caption_entities=caption_entities.get(i),
+        )
+        for i, file_id in enumerate(file_ids)
+    ]

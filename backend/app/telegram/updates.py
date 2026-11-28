@@ -5,6 +5,13 @@ from typing import Any, Self
 
 from app.telegram.media import Media, find_media
 
+_CAPTION_SEPARATOR = "\n\n"
+
+
+def _utf16_length(text: str) -> int:
+    """Telegram measures entity offsets in UTF-16 code units."""
+    return len(text.encode("utf-16-le")) // 2
+
 
 @dataclass(frozen=True)
 class IncomingMessage:
@@ -17,25 +24,54 @@ class IncomingMessage:
 @dataclass(frozen=True)
 class ForwardedContent:
     """What a forwarded post carries: text (the caption, when there is media), its
-    Telegram entities, and the media `file_id` the bot can republish by."""
+    Telegram entities, the media the bot can republish by `file_id` (several for an
+    album, in order), and its URL buttons (rows of {"text", "url"})."""
 
     text: str | None
     entities: list[dict[str, Any]] = field(default_factory=list)
-    media: Media | None = None
+    media: tuple[Media, ...] = ()
+    buttons: list[list[dict[str, str]]] = field(default_factory=list)
+
+    @classmethod
+    def album(cls, parts: list[tuple[int, Self]]) -> Self:
+        """One post from an album's parts, given with their message IDs (in any order):
+        the media in message order, and one caption on the first item, as Telegram shows
+        an album. Parts usually have one caption between them; several are joined."""
+        ordered = [content for _, content in sorted(parts, key=lambda part: part[0])]
+        text, entities = "", []
+        for content in ordered:
+            if not content.text:
+                continue
+            if text:
+                text += _CAPTION_SEPARATOR
+            shift = _utf16_length(text)
+            entities += [{**e, "offset": e["offset"] + shift} for e in content.entities]
+            text += content.text
+        return cls(
+            text=text or None,
+            entities=entities,
+            media=tuple(m for c in ordered for m in c.media),
+        )
+
+    @property
+    def reply_markup(self) -> dict[str, Any] | None:
+        return {"inline_keyboard": self.buttons} if self.buttons else None
 
     def to_json(self) -> dict[str, Any]:
-        media = (
-            None if self.media is None else {"type": self.media.kind, "file_id": self.media.file_id}
-        )
-        return {"text": self.text, "entities": self.entities, "media": media}
+        return {
+            "text": self.text,
+            "entities": self.entities,
+            "media": [{"type": m.kind, "file_id": m.file_id} for m in self.media],
+            "buttons": self.buttons,
+        }
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Self:
-        media = data.get("media")
         return cls(
             text=data.get("text"),
             entities=data.get("entities") or [],
-            media=None if media is None else Media(kind=media["type"], file_id=media["file_id"]),
+            media=tuple(Media(kind=m["type"], file_id=m["file_id"]) for m in data["media"]),
+            buttons=data.get("buttons") or [],
         )
 
 
@@ -82,13 +118,34 @@ def is_forward(message: dict[str, Any]) -> bool:
 
 def forwarded_content(message: dict[str, Any]) -> ForwardedContent | None:
     """The content of a forwarded post, or None when it has nothing the system supports."""
+    buttons = url_buttons(message)
     media = find_media(message)
     if media is not None:
         return ForwardedContent(
             text=message.get("caption"),
             entities=message.get("caption_entities", []),
-            media=media,
+            media=(media,),
+            buttons=buttons,
         )
     if message.get("text"):
-        return ForwardedContent(text=message["text"], entities=message.get("entities", []))
+        return ForwardedContent(
+            text=message["text"], entities=message.get("entities", []), buttons=buttons
+        )
     return None
+
+
+def media_group_id(message: dict[str, Any]) -> str | None:
+    """Set when the message is one part of an album."""
+    group = message.get("media_group_id")
+    return str(group) if group is not None else None
+
+
+def url_buttons(message: dict[str, Any]) -> list[list[dict[str, str]]]:
+    """The message's URL buttons, row by row. Other kinds (callback buttons of the bot
+    that made the post, and so on) would do nothing once this bot republishes them."""
+    rows = (message.get("reply_markup") or {}).get("inline_keyboard") or []
+    kept = [
+        [{"text": str(b["text"]), "url": str(b["url"])} for b in row if "url" in b and "text" in b]
+        for row in rows
+    ]
+    return [row for row in kept if row]

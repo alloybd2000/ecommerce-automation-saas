@@ -6,11 +6,13 @@ from sqlalchemy import (
     BigInteger,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -55,6 +57,15 @@ class AllowlistEntry(Base):
 
 class Draft(Base):
     __tablename__ = "drafts"
+    __table_args__ = (
+        Index(
+            "uq_drafts_collecting_album",
+            "user_id",
+            "media_group_id",
+            unique=True,
+            postgresql_where=text("status = 'collecting'"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -65,6 +76,12 @@ class Draft(Base):
     forwarded_content: Mapped[dict[str, Any]] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(32))
     preview_message_ids: Mapped[list[int]] = mapped_column(JSONB, server_default="[]")
+    # Albums: the media group the parts share, the parts received so far as
+    # [{"message_id", "content": ForwardedContent.to_json()}], and when the last came.
+    # One collecting draft per operator and media group (a partial unique index).
+    media_group_id: Mapped[str | None] = mapped_column(String(64))
+    album_parts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, server_default="[]")
+    last_part_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The message under the preview with the review buttons, edited with the result.
     summary_message_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

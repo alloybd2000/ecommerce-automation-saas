@@ -2,7 +2,7 @@
 
 import logging
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
 from sqlalchemy import func, select, update
@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 
 
 class DraftStatus(StrEnum):
+    # An album whose parts are still arriving.
+    COLLECTING = "collecting"
     CONVERTING = "converting"
     READY = "ready"
     PUBLISHING = "publishing"
@@ -27,6 +29,31 @@ class DraftStatus(StrEnum):
     # No delivery is known to have gone out, but some may have.
     UNCONFIRMED = "unconfirmed"
     REJECTED = "rejected"
+
+
+async def _claim_update(session: AsyncSession, update_id: int, dedup_window: timedelta) -> bool:
+    """Claim a Telegram update ID; False if it is a redelivery. The insert only takes
+    effect if the ID is new, or was last seen outside the window (Telegram reused it). A
+    conflicting concurrent delivery waits on the primary key, so exactly one claims it."""
+    claimed = await session.scalar(
+        insert(TelegramUpdate)
+        .values(update_id=update_id)
+        .on_conflict_do_update(
+            index_elements=[TelegramUpdate.update_id],
+            set_={"received_at": func.now(), "draft_id": None},
+            where=TelegramUpdate.received_at < func.now() - dedup_window,
+        )
+        .returning(TelegramUpdate.update_id)
+    )
+    return claimed is not None
+
+
+async def _link_update(session: AsyncSession, update_id: int, draft_id: uuid.UUID) -> None:
+    await session.execute(
+        update(TelegramUpdate)
+        .where(TelegramUpdate.update_id == update_id)
+        .values(draft_id=draft_id)
+    )
 
 
 async def record_forward(
@@ -43,20 +70,7 @@ async def record_forward(
     If Telegram redelivers the same update within `dedup_window`, no new draft is made
     and the existing draft is returned instead (None if it no longer exists).
     """
-    # Claim the update ID. The insert only takes effect if the ID is new, or was last
-    # seen outside the window (Telegram reused it). A conflicting concurrent delivery
-    # waits on the primary key, so exactly one delivery claims it.
-    claimed = await session.scalar(
-        insert(TelegramUpdate)
-        .values(update_id=update_id)
-        .on_conflict_do_update(
-            index_elements=[TelegramUpdate.update_id],
-            set_={"received_at": func.now(), "draft_id": None},
-            where=TelegramUpdate.received_at < func.now() - dedup_window,
-        )
-        .returning(TelegramUpdate.update_id)
-    )
-    if claimed is None:
+    if not await _claim_update(session, update_id, dedup_window):
         existing = (
             await session.execute(
                 select(Draft.id, Draft.status)
@@ -75,26 +89,93 @@ async def record_forward(
     )
     session.add(draft)
     await session.flush()
-    await session.execute(
-        update(TelegramUpdate)
-        .where(TelegramUpdate.update_id == update_id)
-        .values(draft_id=draft.id)
-    )
+    await _link_update(session, update_id, draft.id)
     await session.commit()
     return draft.id, draft.status
 
 
-async def send_post(telegram: TelegramClient, chat_id: int, content: ForwardedContent) -> int:
+async def record_album_part(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    update_id: int,
+    operator_chat_id: int,
+    media_group_id: str,
+    message_id: int,
+    content: ForwardedContent,
+    dedup_window: timedelta,
+) -> uuid.UUID | None:
+    """Add one part of a forwarded album to the operator's collecting draft for its media
+    group, made by the first part to arrive. Returns the draft's ID, or None for a
+    redelivered part."""
+    if not await _claim_update(session, update_id, dedup_window):
+        await session.commit()
+        return None
+    collecting = (
+        (Draft.user_id == user_id)
+        & (Draft.media_group_id == media_group_id)
+        & (Draft.status == DraftStatus.COLLECTING)
+    )
+    # Parts arrive concurrently: the partial unique index lets exactly one make the
+    # draft, and the others wait for it, then add themselves under the row lock.
+    created = await session.scalar(
+        insert(Draft)
+        .values(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            operator_chat_id=operator_chat_id,
+            forwarded_content={},
+            status=DraftStatus.COLLECTING,
+            media_group_id=media_group_id,
+        )
+        .on_conflict_do_nothing(
+            index_elements=[Draft.user_id, Draft.media_group_id],
+            index_where=Draft.status == DraftStatus.COLLECTING,
+        )
+        .returning(Draft.id)
+    )
+    if created is not None and await session.scalar(
+        select(Draft.id).where(
+            Draft.user_id == user_id,
+            Draft.media_group_id == media_group_id,
+            Draft.status != DraftStatus.COLLECTING,
+        )
+    ):
+        # The album was already closed (the hard limit passed): this part starts a
+        # draft of its own.
+        logger.warning("album part arrived after its album closed")
+    draft = (await session.scalars(select(Draft).where(collecting).with_for_update())).one()
+    draft.album_parts = [
+        *draft.album_parts,
+        {"message_id": message_id, "content": content.to_json()},
+    ]
+    draft.last_part_at = datetime.now(UTC)
+    await _link_update(session, update_id, draft.id)
+    await session.commit()
+    return draft.id
+
+
+async def send_post(telegram: TelegramClient, chat_id: int, content: ForwardedContent) -> list[int]:
     """Send a draft's post to a chat: as the preview to the operator chat, and as the
-    published post to a destination channel. Returns the message ID."""
-    if content.media is not None:
+    published post to a destination channel. Returns the message IDs (several for an
+    album)."""
+    if len(content.media) > 1:
+        sent_album = await telegram.send_media_group(
+            chat_id, content.media, caption=content.text, caption_entities=content.entities
+        )
+        return [int(m["message_id"]) for m in sent_album]
+    if content.media:
+        [media] = content.media
         sent = await telegram.send_media(
             chat_id,
-            kind=content.media.kind,
-            file_id=content.media.file_id,
+            kind=media.kind,
+            file_id=media.file_id,
             caption=content.text,
             caption_entities=content.entities,
+            reply_markup=content.reply_markup,
         )
     else:
-        sent = await telegram.send_message(chat_id, content.text or "", content.entities)
-    return int(sent["message_id"])
+        sent = await telegram.send_message(
+            chat_id, content.text or "", content.entities, reply_markup=content.reply_markup
+        )
+    return [int(sent["message_id"])]

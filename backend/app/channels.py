@@ -152,6 +152,16 @@ async def remove(db: AsyncSession, *, user_id: uuid.UUID, channel_id: uuid.UUID)
     await db.commit()
 
 
+def channel_problem_from(error: TelegramError) -> ChannelStatus | None:
+    """What a refused post says about the channel, or None when the refusal is about the
+    post itself (a bad caption, say) or a retry may succeed."""
+    if error.bot_lost_the_chat:
+        return ChannelStatus.UNREACHABLE
+    if error.bot_lacks_rights:
+        return ChannelStatus.BOT_NOT_ADMIN
+    return None
+
+
 def record_status(channel: Channel, status: ChannelStatus) -> None:
     """What the latest check found; the caller commits."""
     channel.status = status

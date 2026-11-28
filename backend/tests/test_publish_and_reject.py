@@ -2,12 +2,10 @@
 
 import asyncio
 import contextlib
-from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import text
 
 from app.config import Settings
 from app.jobs import MAX_RETRIES
@@ -18,51 +16,22 @@ from tests.conftest import (
     STRANGER_TELEGRAM_ID,
     TICK_SECRET,
     LogIn,
-    Portal,
     RunJobs,
     Webhook,
 )
-from tests.fake_telegram import FakeTelegram, ProcessCrash, SentRequest
-from tests.updates import button_press, forwarded_post
-
-CHANNELS = {-1001000000001: "deals_one", -1001000000002: "deals_two"}
-
-
-async def operator_with_channels(
-    log_in: LogIn, fake: FakeTelegram, telegram_user_id: int = OPERATOR_TELEGRAM_ID
-) -> Portal:
-    """An operator who has logged in and registered @deals_one and @deals_two, where the
-    bot and the operator are admins who can post."""
-    portal = await log_in(telegram_user_id)
-    for chat_id, username in CHANNELS.items():
-        if chat_id not in fake.channels:
-            fake.add_channel(chat_id, title=username.replace("_", " ").title(), username=username)
-            fake.set_member(chat_id, fake.bot_id, "administrator")
-        fake.set_member(chat_id, telegram_user_id, "administrator")
-        (await portal.register(f"@{username}")).raise_for_status()
-    return portal
-
-
-def buttons(summary: SentRequest) -> list[str]:
-    keyboard: list[list[dict[str, Any]]] = summary.payload["reply_markup"]["inline_keyboard"]
-    return [button["text"] for row in keyboard for button in row]
-
-
-async def press(
-    send_update: Webhook, summary: SentRequest, label: str, *, presser: int
-) -> httpx.Response:
-    """`presser` taps the button labelled `label` under the review summary."""
-    keyboard = summary.payload["reply_markup"]["inline_keyboard"]
-    [button] = [b for row in keyboard for b in row if b["text"] == label]
-    assert summary.message_id is not None
-    return await send_update(
-        button_press(
-            presser,
-            button["callback_data"],
-            message_id=summary.message_id,
-            chat_id=summary.payload["chat_id"],
-        )
-    )
+from tests.fake_telegram import FakeTelegram, ProcessCrash
+from tests.review_helpers import (
+    CHANNELS,
+    buttons,
+    channel_posts,
+    channel_send_attempts,
+    forward_and_review,
+    operator_with_channels,
+    press,
+    stored_text,
+    summary_edits,
+)
+from tests.updates import forwarded_post
 
 
 async def test_the_preview_comes_with_publish_now_and_reject_buttons(
@@ -77,36 +46,6 @@ async def test_the_preview_comes_with_publish_now_and_reject_buttons(
     assert summary.payload["chat_id"] == operator
     assert buttons(summary) == ["Publish now", "Reject"]
     assert fake_telegram.posts("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
-
-
-async def forward_and_review(
-    send_update: Webhook, run_jobs: RunJobs, fake: FakeTelegram, update: dict[str, Any]
-) -> SentRequest:
-    """Forward a post and return the review summary the bot sends for it."""
-    await send_update(update)
-    await run_jobs()
-    return fake.review_summaries()[-1]
-
-
-def channel_posts(fake: FakeTelegram, method: str) -> list[dict[str, Any]]:
-    return [p for p in fake.calls(method) if p["chat_id"] in CHANNELS]
-
-
-def channel_send_attempts(fake: FakeTelegram) -> list[int]:
-    """The channel of every sendMessage that reached the fake, accepted or not."""
-    return [
-        r.payload["chat_id"]
-        for r in fake.requests
-        if r.method == "sendMessage" and r.payload["chat_id"] in CHANNELS
-    ]
-
-
-def summary_edits(fake: FakeTelegram, summary: SentRequest) -> list[str]:
-    return [
-        p["text"]
-        for p in fake.calls("editMessageText")
-        if (p["chat_id"], p["message_id"]) == (summary.payload["chat_id"], summary.message_id)
-    ]
 
 
 async def test_publishing_a_photo_post_sends_it_once_to_every_channel(
@@ -273,28 +212,6 @@ async def test_a_channel_where_the_bot_lost_its_rights_is_skipped_and_marked(
     assert [c["status"] for c in await portal.channels()] == ["ok", "bot_not_admin"]
 
 
-async def stored_text(app: FastAPI) -> str:
-    """Everything the app keeps in its own tables, as text (the job queue excluded).
-
-    The one test that looks below the HTTP edges, because what it checks is storage
-    itself (spec: "finished draft → its content is no longer stored"). It reads every
-    table, so it does not depend on the table layout."""
-    async with app.state.sessionmaker() as db:
-        tables = (
-            await db.execute(
-                text(
-                    "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
-                    "AND tablename NOT LIKE 'procrastinate%' AND tablename <> 'alembic_version'"
-                )
-            )
-        ).scalars()
-        dumps = [
-            str((await db.execute(text(f'SELECT json_agg(t) FROM "{table}" t'))).scalar())
-            for table in list(tables)
-        ]
-    return "\n".join(dumps)
-
-
 @pytest.mark.parametrize("decision", ["Publish now", "Reject"])
 async def test_a_finished_draft_leaves_no_content_behind(
     app: FastAPI,
@@ -417,7 +334,10 @@ async def test_a_send_that_never_reached_telegram_is_retried(
     await press(send_update, summary, "Publish now", presser=operator)
     await run_jobs()
 
-    assert [p["chat_id"] for p in channel_posts(fake_telegram, "sendMessage")] == list(CHANNELS)
+    # The retried channel had its turn already, so the other may go first.
+    assert sorted(p["chat_id"] for p in channel_posts(fake_telegram, "sendMessage")) == sorted(
+        CHANNELS
+    )
     assert summary_edits(fake_telegram, summary)[-1].startswith("Published to 2 channels ✓")
 
 

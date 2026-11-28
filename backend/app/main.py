@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
-from app import publishing
+# Importing a module with jobs registers them; the job queue below runs them all.
+from app import albums, publishing, review  # noqa: F401
 from app.config import Settings
 from app.db import create_engine, create_sessionmaker
 from app.health import router as health_router
@@ -13,6 +14,7 @@ from app.jobs import Jobs
 from app.portal.api import router as portal_router
 from app.portal.channels import router as channels_router
 from app.telegram.client import TelegramClient
+from app.telegram.rate_limit import Limits, SendRateLimiter
 from app.telegram.webhook import router as telegram_router
 from app.tick import router as tick_router
 
@@ -30,7 +32,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         telegram = TelegramClient(
             http, api_base=settings.telegram_api_base, token=settings.telegram_bot_token
         )
-        dependencies = {"sessionmaker": sessionmaker, "telegram": telegram, "settings": settings}
+        rate_limiter = SendRateLimiter(Limits.from_settings(settings))
+        dependencies = {
+            "sessionmaker": sessionmaker,
+            "telegram": telegram,
+            "settings": settings,
+            "rate_limiter": rate_limiter,
+        }
         jobs = Jobs(settings, dependencies)
         # Jobs that queue further jobs reach the queue through their context too.
         dependencies["jobs"] = jobs

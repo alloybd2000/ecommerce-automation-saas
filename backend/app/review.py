@@ -60,12 +60,11 @@ async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> 
                 # Two steps, each recorded once done, so a retry after the summary failed
                 # does not send the preview again.
                 if not draft.preview_message_ids:
-                    message_id = await drafts.send_post(
+                    draft.preview_message_ids = await drafts.send_post(
                         telegram,
                         draft.operator_chat_id,
                         ForwardedContent.from_json(draft.forwarded_content),
                     )
-                    draft.preview_message_ids = [message_id]
                     await session.commit()
                     logger.info("preview sent")
                     # The commit released the row lock; take it again for the next step.

@@ -10,6 +10,7 @@ Never stuck: the job is safe to run again after any error, so it retries them al
 If it still gives up, startup and /tick queue it again (`resume_interrupted`).
 """
 
+import asyncio
 import logging
 import uuid
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from app.jobs import MAX_RETRIES, Jobs, tasks
 from app.log import log_context
 from app.models import Channel, Delivery, Draft
 from app.telegram.client import TelegramClient, TelegramError
+from app.telegram.rate_limit import SendRateLimiter
 from app.telegram.updates import ForwardedContent
 
 logger = logging.getLogger(__name__)
@@ -48,6 +50,9 @@ CHANNEL_PROBLEM = {
 }
 CHANNEL_REMOVED = "channel removed"
 MAYBE_POSTED = "may have been posted; check the channel"
+# A rate-limit wait up to this long is waited out in the job; a longer one (a channel at
+# its per-minute limit) frees the worker and the job carries on later.
+INLINE_WAIT_SECONDS = 3.0
 
 
 async def start(db: AsyncSession, draft: Draft) -> bool:
@@ -102,6 +107,7 @@ async def publish_job(
         context.additional_context["sessionmaker"],
         context.additional_context["telegram"],
         jobs,
+        context.additional_context["rate_limiter"],
         uuid.UUID(draft_id),
         send_timeout=timedelta(seconds=settings.publishing_send_timeout_seconds),
     )
@@ -110,12 +116,26 @@ async def publish_job(
             await publisher.show_progress()
         await publisher.settle_interrupted()
         while (claimed := await publisher.claim_next()) is not None:
+            if isinstance(claimed, _Wait):
+                if claimed.seconds > INLINE_WAIT_SECONDS:
+                    # Free the worker for other jobs; carry on when the limits allow.
+                    await jobs.defer_publish(uuid.UUID(draft_id), in_seconds=claimed.seconds)
+                    return
+                await asyncio.sleep(claimed.seconds)
+                continue
             await publisher.deliver(claimed, last_attempt=context.job.attempts >= MAX_RETRIES)
         if not await publisher.finish():
             # Another process may still be sending; look again once it must have finished.
             await jobs.defer_publish(
                 uuid.UUID(draft_id), in_seconds=settings.publishing_send_timeout_seconds
             )
+
+
+@dataclass(frozen=True)
+class _Wait:
+    """Every queued delivery must wait this long for the rate limits."""
+
+    seconds: float
 
 
 @dataclass(frozen=True)
@@ -146,6 +166,7 @@ class _Publisher:
     sessionmaker: async_sessionmaker[AsyncSession]
     telegram: TelegramClient
     jobs: Jobs
+    limiter: SendRateLimiter
     draft_id: uuid.UUID
     send_timeout: timedelta
 
@@ -179,10 +200,13 @@ class _Publisher:
             )
             await db.commit()
 
-    async def claim_next(self) -> _Claimed | None:
-        """Mark the next queued delivery as sending, committed before anything is sent."""
+    async def claim_next(self) -> "_Claimed | _Wait | None":
+        """Mark the queued delivery that may go soonest under the rate limits as sending,
+        committed before anything is sent. When every queued delivery must wait, say how
+        long; nothing is held meanwhile. (The job's sends run one at a time, so the turn
+        checked here is still free when `deliver` takes it.)"""
         async with self.sessionmaker() as db:
-            row = (
+            rows = (
                 await db.execute(
                     select(Delivery, Channel, Draft.forwarded_content)
                     .outerjoin(Channel, Channel.id == Delivery.channel_id)
@@ -192,18 +216,27 @@ class _Publisher:
                         Delivery.status == DeliveryStatus.QUEUED,
                     )
                     .order_by(Delivery.position)
-                    .limit(1)
                     .with_for_update(of=Delivery, skip_locked=True)
                 )
-            ).one_or_none()
-            if row is None:
+            ).all()
+            if not rows:
                 return None
-            delivery: Delivery = row[0]
+            content = ForwardedContent.from_json(rows[0][2])
+            items = max(1, len(content.media))
+
+            def delay(channel: Channel | None) -> float:
+                # A removed channel gets nothing, so it need not wait.
+                return 0.0 if channel is None else self.limiter.delay(channel.chat_id, items)
+
+            delivery, channel = min(((r[0], r[1]) for r in rows), key=lambda r: delay(r[1]))
+            if (wait := delay(channel)) > 0:
+                await db.rollback()
+                return _Wait(wait)
             delivery.status = DeliveryStatus.SENDING
             delivery.claimed_at = datetime.now(UTC)
             delivery.attempts += 1
             await db.commit()
-            return _Claimed(delivery.id, row[1], ForwardedContent.from_json(row[2]))
+            return _Claimed(delivery.id, channel, content)
 
     async def deliver(self, claimed: _Claimed, *, last_attempt: bool) -> None:
         """Re-check the bot's rights, then send. An error before anything was sent
@@ -227,10 +260,19 @@ class _Publisher:
             await self._settle(claimed.delivery_id, DeliveryStatus.FAILED, CHANNEL_PROBLEM[status])
             return
         try:
-            message_id = await drafts.send_post(self.telegram, chat_id, claimed.content)
+            # Counted only once the post really goes out; a failed check costs no turn.
+            self.limiter.take(chat_id, max(1, len(claimed.content.media)))
+            message_ids = await drafts.send_post(self.telegram, chat_id, claimed.content)
         except TelegramError as error:
             if error.may_have_taken_effect:
                 await self._settle(claimed.delivery_id, DeliveryStatus.UNKNOWN, error.description)
+                return
+            if (problem := channels.channel_problem_from(error)) is not None:
+                # Permanent: fail at once and mark the channel, so the operator can fix it.
+                await self._record_channel_status(claimed.channel.id, problem)
+                await self._settle(
+                    claimed.delivery_id, DeliveryStatus.FAILED, CHANNEL_PROBLEM[problem]
+                )
                 return
             await self._not_sent(claimed, error.description, last_attempt, error.is_transient)
             if error.is_transient and not last_attempt:
@@ -240,7 +282,7 @@ class _Publisher:
             logger.exception("unexpected error while sending")
             await self._settle(claimed.delivery_id, DeliveryStatus.UNKNOWN, repr(error))
             return
-        await self._settle(claimed.delivery_id, DeliveryStatus.SENT, message_ids=[message_id])
+        await self._settle(claimed.delivery_id, DeliveryStatus.SENT, message_ids=message_ids)
 
     async def finish(self) -> bool:
         """Once every delivery has finished: queue the result for the review summary and
