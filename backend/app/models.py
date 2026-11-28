@@ -142,7 +142,15 @@ class Delivery(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     draft_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("drafts.id", ondelete="CASCADE"))
-    channel_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("channels.id", ondelete="CASCADE"))
+    # Null once the operator removes the channel; the delivery keeps what it needs to
+    # report the result.
+    channel_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("channels.id", ondelete="SET NULL")
+    )
+    channel_name: Mapped[str] = mapped_column(String(300))
+    # The channel's place among the operator's channels: the order of sends and of the
+    # result lines.
+    position: Mapped[int] = mapped_column(Integer)
     # app.publishing.DeliveryStatus
     status: Mapped[str] = mapped_column(String(32))
     # When the latest send started (status became `sending`).

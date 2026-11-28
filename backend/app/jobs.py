@@ -25,18 +25,24 @@ MAX_RETRIES = 3
 class TransientErrorRetry(BaseRetryStrategy):
     """Retry only what may succeed next time: network errors and Telegram 5xx with
     exponential backoff, and 429 after Telegram's `retry_after`. Permanent errors (and
-    bugs) fail the job immediately."""
+    bugs) fail the job immediately, unless `any_error`, for jobs safe to re-run."""
 
-    def __init__(self, *, base_delay_seconds: float) -> None:
+    def __init__(self, *, base_delay_seconds: float, any_error: bool = False) -> None:
         self._base_delay_seconds = base_delay_seconds
+        # Retry every error, for jobs that are safe to run again whatever went wrong.
+        self._any_error = any_error
 
     def get_retry_decision(self, *, exception: BaseException, job: Job) -> RetryDecision | None:
-        if not isinstance(exception, TelegramError) or not exception.is_transient:
+        if isinstance(exception, TelegramError):
+            if not exception.is_transient:
+                return None
+        elif not (self._any_error and isinstance(exception, Exception)):
             return None
         if job.attempts >= MAX_RETRIES:
             return None
-        if exception.retry_after is not None:
-            delay = exception.retry_after
+        retry_after = exception.retry_after if isinstance(exception, TelegramError) else None
+        if retry_after is not None:
+            delay = retry_after
         else:
             delay = self._base_delay_seconds * 2**job.attempts
         return RetryDecision(retry_at=datetime.now(UTC) + timedelta(seconds=delay))
@@ -64,9 +70,14 @@ class Jobs:
         self._app.add_tasks_from(tasks, namespace="")
         # Every job here talks to Telegram, so they share one retry policy. Procrastinate
         # task objects are shared between App instances; each Jobs reapplies its policy.
-        retry = TransientErrorRetry(base_delay_seconds=settings.jobs_retry_base_delay_seconds)
+        delay = settings.jobs_retry_base_delay_seconds
+        retry = TransientErrorRetry(base_delay_seconds=delay)
         for task in self._app.tasks.values():
             task.retry_strategy = retry
+        # Publishing is safe to run again after any error: it never sends twice.
+        self._app.tasks["publish"].retry_strategy = TransientErrorRetry(
+            base_delay_seconds=delay, any_error=True
+        )
         self._worker_task: asyncio.Task[None] | None = None
 
     async def open(self) -> None:
@@ -98,11 +109,16 @@ class Jobs:
                 "send_preview", queueing_lock=f"send_preview:{draft_id}"
             ).defer_async(draft_id=str(draft_id))
 
-    async def defer_publish(self, draft_id: uuid.UUID) -> None:
+    async def defer_publish(
+        self, draft_id: uuid.UUID, *, announce: bool = False, in_seconds: float = 0
+    ) -> None:
+        """`announce`: show "Publishing…" first (on the press, not when resuming)."""
         with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
             await self._app.configure_task(
-                "publish", queueing_lock=f"publish:{draft_id}"
-            ).defer_async(draft_id=str(draft_id))
+                "publish",
+                queueing_lock=f"publish:{draft_id}",
+                schedule_in={"seconds": in_seconds},
+            ).defer_async(draft_id=str(draft_id), announce=announce)
 
     async def defer_answer_button(self, callback_query_id: str, notice: str) -> None:
         await self._app.configure_task("answer_button").defer_async(

@@ -26,5 +26,16 @@
   - On startup, drafts still `publishing` are queued again. A delivery still `sending` after `PUBLISHING_SEND_TIMEOUT_SECONDS` (60 s) becomes `unknown`. Until then the job looks again later, because the old process may still be sending during a deploy.
 - Before each send, the bot's rights are re-checked with `getChatMember`. A channel where the bot can't post is marked `bot_not_admin` or `unreachable` and skipped.
 - **Finished drafts** (published or rejected) are deleted along with their deliveries. A test reads every table and checks that the post's text and file_id are gone.
-- **For ticket 06:** the spec retries "network or 5xx errors". Here, a timeout or dropped connection after the request was sent is not retried, because it may already have been posted. A 5xx is still retried, as the spec says, but Telegram may occasionally have posted before answering 5xx. Worth deciding when the full retry policy is built.
+- **For ticket 06:** the spec retries "network or 5xx errors". For sends to channels, only refusals that certainly posted nothing are retried: 429, and a connection that never opened. A timeout, dropped connection or 5xx on a send is `unknown` and is not resent. A 5xx often comes from a proxy in front of Telegram after the request was passed on. Other Bot API calls (re-check, preview, edits) still retry 5xx.
 - Not yet verified against the real bot.
+
+**2026-11-28 — review fixes (agent):**
+
+- **Never stuck:** the publish job retries any error, because re-running it never sends twice.
+  - An unexpected error before a send queues that delivery again.
+  - An unexpected error during a send makes it `unknown`.
+  - If the job still gives up, `POST /tick` (shared secret `TICK_SECRET`, header `X-Tick-Secret`; story 61, ADR-0002) and startup queue it again.
+  - `/tick` only does this for now; ticket 10 adds the session checks.
+- **Summary edits never hold up publishing:** "Publishing…" is best effort. The result is queued as its own retried job before the draft is deleted, so no Telegram call happens while the draft row is locked.
+- **No delivery confirmed:** when nothing is known to have gone out, the draft is `unconfirmed` and the summary reads "Couldn't confirm the post in any channel".
+- **A channel removed mid-publish** keeps its delivery: the channel name is stored with it, and the channel reference is set to null. It is not sent to, and it is reported as "channel removed".

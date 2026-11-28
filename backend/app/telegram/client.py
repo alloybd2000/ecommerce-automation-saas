@@ -31,6 +31,13 @@ class TelegramError(Exception):
         self.outcome_unknown = outcome_unknown
 
     @property
+    def may_have_taken_effect(self) -> bool:
+        """The request may have done its work even though it failed: no answer came back,
+        or a server error (often from a proxy in front of Telegram, after the request
+        was passed on). Sending it again may repeat it."""
+        return self.outcome_unknown or (self.status_code or 0) >= 500
+
+    @property
     def is_transient(self) -> bool:
         """Network errors, rate limits, and Telegram server errors may succeed on retry.
         Anything else (bad request, bot blocked or removed) will fail again."""

@@ -14,6 +14,7 @@ from app.portal.api import router as portal_router
 from app.portal.channels import router as channels_router
 from app.telegram.client import TelegramClient
 from app.telegram.webhook import router as telegram_router
+from app.tick import router as tick_router
 
 logger = logging.getLogger(__name__)
 
@@ -29,9 +30,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         telegram = TelegramClient(
             http, api_base=settings.telegram_api_base, token=settings.telegram_bot_token
         )
-        jobs = Jobs(
-            settings, {"sessionmaker": sessionmaker, "telegram": telegram, "settings": settings}
-        )
+        dependencies = {"sessionmaker": sessionmaker, "telegram": telegram, "settings": settings}
+        jobs = Jobs(settings, dependencies)
+        # Jobs that queue further jobs reach the queue through their context too.
+        dependencies["jobs"] = jobs
         await jobs.open()
         app.state.engine = engine
         app.state.sessionmaker = sessionmaker
@@ -57,4 +59,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(telegram_router)
     app.include_router(portal_router)
     app.include_router(channels_router)
+    app.include_router(tick_router)
     return app

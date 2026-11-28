@@ -10,11 +10,13 @@ from fastapi import FastAPI
 from sqlalchemy import text
 
 from app.config import Settings
+from app.jobs import MAX_RETRIES
 from app.main import create_app
 from tests.conftest import (
     OPERATOR_TELEGRAM_ID,
     OTHER_OPERATOR_TELEGRAM_ID,
     STRANGER_TELEGRAM_ID,
+    TICK_SECRET,
     LogIn,
     Portal,
     RunJobs,
@@ -88,6 +90,15 @@ async def forward_and_review(
 
 def channel_posts(fake: FakeTelegram, method: str) -> list[dict[str, Any]]:
     return [p for p in fake.calls(method) if p["chat_id"] in CHANNELS]
+
+
+def channel_send_attempts(fake: FakeTelegram) -> list[int]:
+    """The channel of every sendMessage that reached the fake, accepted or not."""
+    return [
+        r.payload["chat_id"]
+        for r in fake.requests
+        if r.method == "sendMessage" and r.payload["chat_id"] in CHANNELS
+    ]
 
 
 def summary_edits(fake: FakeTelegram, summary: SentRequest) -> list[str]:
@@ -427,3 +438,148 @@ async def test_two_simultaneous_publish_taps_send_once_per_channel(
     assert sorted(a["text"] for a in fake_telegram.calls("answerCallbackQuery")) == sorted(
         ["Publishing…"] + ["This draft is already being published."] * 4
     )
+
+
+async def test_a_server_error_on_a_send_is_not_sent_again(
+    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
+) -> None:
+    # A 5xx often comes from a proxy in front of Telegram, after the post was made.
+    operator = (await operator_with_channels(log_in, fake_telegram)).telegram_user_id
+    summary = await forward_and_review(
+        send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Deal!")
+    )
+    fake_telegram.fail_next("sendMessage", status=502, description="Bad Gateway")
+
+    await press(send_update, summary, "Publish now", presser=operator)
+    await run_jobs()
+
+    assert channel_send_attempts(fake_telegram) == list(CHANNELS)
+    assert summary_edits(fake_telegram, summary)[-1] == (
+        "Published to 1 of 2 channels\n"
+        "? Deals One (@deals_one): may have been posted; check the channel\n"
+        "✓ Deals Two (@deals_two)"
+    )
+
+
+async def test_when_no_channel_is_confirmed_the_summary_says_so(
+    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
+) -> None:
+    operator = (await operator_with_channels(log_in, fake_telegram)).telegram_user_id
+    summary = await forward_and_review(
+        send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Deal!")
+    )
+    fake_telegram.time_out_after_next("sendMessage")
+    fake_telegram.set_member(list(CHANNELS)[1], fake_telegram.bot_id, "member")
+
+    await press(send_update, summary, "Publish now", presser=operator)
+    await run_jobs()
+
+    assert summary_edits(fake_telegram, summary)[-1] == (
+        "Couldn't confirm the post in any channel\n"
+        "? Deals One (@deals_one): may have been posted; check the channel\n"
+        "✗ Deals Two (@deals_two): bot not admin"
+    )
+
+
+async def test_a_channel_removed_while_publishing_gets_nothing_and_is_still_reported(
+    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
+) -> None:
+    portal = await operator_with_channels(log_in, fake_telegram)
+    operator = portal.telegram_user_id
+    summary = await forward_and_review(
+        send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Deal!")
+    )
+
+    await press(send_update, summary, "Publish now", presser=operator)
+    second = (await portal.channels())[1]
+    (await portal.remove(second["id"])).raise_for_status()
+    await run_jobs()
+
+    assert [p["chat_id"] for p in channel_posts(fake_telegram, "sendMessage")] == [
+        list(CHANNELS)[0]
+    ]
+    assert summary_edits(fake_telegram, summary)[-1] == (
+        "Published to 1 of 2 channels\n"
+        "✓ Deals One (@deals_one)\n"
+        "✗ Deals Two (@deals_two): channel removed"
+    )
+
+
+async def test_failing_summary_edits_do_not_hold_up_publishing(
+    app: FastAPI,
+    log_in: LogIn,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+    fake_telegram: FakeTelegram,
+) -> None:
+    operator = (await operator_with_channels(log_in, fake_telegram)).telegram_user_id
+    summary = await forward_and_review(
+        send_update,
+        run_jobs,
+        fake_telegram,
+        forwarded_post(operator, text="Secret deal 42"),
+    )
+    # Both the "Publishing…" edit and the first try at showing the result fail.
+    for _ in range(2):
+        fake_telegram.fail_next("editMessageText", status=502, description="Bad Gateway")
+
+    await press(send_update, summary, "Publish now", presser=operator)
+    await run_jobs()
+
+    assert [p["chat_id"] for p in channel_posts(fake_telegram, "sendMessage")] == list(CHANNELS)
+    assert summary_edits(fake_telegram, summary) == [
+        "Published to 2 channels ✓\n✓ Deals One (@deals_one)\n✓ Deals Two (@deals_two)"
+    ]
+    assert "Secret deal 42" not in await stored_text(app)
+
+
+async def test_an_unexpected_error_before_a_send_is_retried(
+    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
+) -> None:
+    operator = (await operator_with_channels(log_in, fake_telegram)).telegram_user_id
+    summary = await forward_and_review(
+        send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Deal!")
+    )
+    fake_telegram.break_next("getChatMember")
+
+    await press(send_update, summary, "Publish now", presser=operator)
+    await run_jobs()
+
+    assert [p["chat_id"] for p in channel_posts(fake_telegram, "sendMessage")] == list(CHANNELS)
+    assert summary_edits(fake_telegram, summary)[-1].startswith("Published to 2 channels ✓")
+
+
+async def test_tick_resumes_a_publish_whose_job_gave_up(
+    client: httpx.AsyncClient,
+    log_in: LogIn,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+    fake_telegram: FakeTelegram,
+) -> None:
+    operator = (await operator_with_channels(log_in, fake_telegram)).telegram_user_id
+    summary = await forward_and_review(
+        send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Deal!")
+    )
+    fake_telegram.break_next("getChatMember", times=MAX_RETRIES + 1)
+    await press(send_update, summary, "Publish now", presser=operator)
+    await run_jobs()
+    sent_before_tick = channel_posts(fake_telegram, "sendMessage")
+
+    tick = await client.post("/tick", headers={"X-Tick-Secret": TICK_SECRET})
+    await run_jobs()
+
+    assert sent_before_tick == []
+    assert tick.status_code == 200
+    assert [p["chat_id"] for p in channel_posts(fake_telegram, "sendMessage")] == list(CHANNELS)
+    assert summary_edits(fake_telegram, summary)[-1].startswith("Published to 2 channels ✓")
+
+
+@pytest.mark.parametrize("secret", [None, "wrong"])
+async def test_tick_without_the_secret_is_refused(
+    client: httpx.AsyncClient, secret: str | None
+) -> None:
+    headers = {} if secret is None else {"X-Tick-Secret": secret}
+
+    response = await client.post("/tick", headers=headers)
+
+    assert response.status_code == 401

@@ -148,13 +148,13 @@ The system is built for one operator in this sprint, but every piece of operator
 - **publishing_settings**: one per user. Default destination channels, enabled merchants, strip patterns, footer, master-channel link stripping on.
 - **drafts**: user, forwarded content (text, entities, buttons, media `file_id`s in order), processed content, link summary, warnings, status, preview message IDs in the operator chat. Deleted when finished.
 - **link_results**: per draft and link: location, original URL, resolved URL, product key, clean URL, affiliate URL, status, error. Deleted with the draft.
-- **deliveries**: draft, channel, status (queued / sending / sent / failed), Telegram message IDs, attempts, last error. Unique on (draft, channel). Kept only until the draft is finished.
+- **deliveries**: draft, channel (kept as a name snapshot if the channel is removed), status (queued / sending / sent / unknown / failed), when sending started, Telegram message IDs, attempts, last error. Unique on (draft, channel). Kept only until the draft is finished. `unknown`: the post may have gone out (no answer, a server error, or the process died mid-send), so it is not sent again.
 - **affiliate_link_cache**: user, product key, affiliate URL, expires at. Unique on (user, product key).
 - **audit_log**: user, action, entity, details, created at.
 
 ### Draft status
 
-`converting → ready` (clean or with failed links) → `publishing → published | partially_published | failed → deleted`, or `ready → rejected → deleted`. Retry moves `ready → converting`. Actions on a draft that is not `ready` are refused.
+`converting → ready` (clean or with failed links) → `publishing → published | partially_published | failed | unconfirmed → deleted`, or `ready → rejected → deleted`. Retry moves `ready → converting`. Actions on a draft that is not `ready` are refused.
 
 ### Portal API (summary)
 

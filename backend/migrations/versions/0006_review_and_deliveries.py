@@ -28,9 +28,11 @@ def upgrade() -> None:
         sa.Column(
             "channel_id",
             sa.Uuid(),
-            sa.ForeignKey("channels.id", ondelete="CASCADE"),
-            nullable=False,
+            sa.ForeignKey("channels.id", ondelete="SET NULL"),
+            nullable=True,
         ),
+        sa.Column("channel_name", sa.String(300), nullable=False),
+        sa.Column("position", sa.Integer(), nullable=False),
         sa.Column("status", sa.String(32), nullable=False),
         sa.Column("claimed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("message_ids", postgresql.JSONB(), server_default="[]", nullable=False),

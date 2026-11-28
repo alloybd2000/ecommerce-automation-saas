@@ -122,7 +122,7 @@ async def _act(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> str:
                 await db.rollback()
                 return NO_CHANNELS
             await db.commit()
-            await jobs.defer_publish(draft.id)
+            await jobs.defer_publish(draft.id, announce=True)
             logger.info("publish approved")
             return PUBLISHING_NOTICE
         chat_id, summary_message_id = draft.operator_chat_id, draft.summary_message_id

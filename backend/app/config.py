@@ -40,6 +40,9 @@ class Settings(DatabaseSettings):
     # process (the old one, during a deploy) may still be making it.
     publishing_send_timeout_seconds: float = 60.0
 
+    # Shared secret the external cron sends to POST /tick (ADR-0002). Empty refuses all.
+    tick_secret: str = ""
+
     log_level: str = "INFO"
 
     @property

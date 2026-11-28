@@ -56,6 +56,7 @@ class FakeTelegram:
     _arrived: asyncio.Condition = field(default_factory=asyncio.Condition)
     _crash_after: set[str] = field(default_factory=set)
     _time_out_after: set[str] = field(default_factory=set)
+    _broken: defaultdict[str, int] = field(default_factory=lambda: defaultdict(int))
     channels: dict[int, FakeChannel] = field(default_factory=dict)
 
     @property
@@ -107,6 +108,11 @@ class FakeTelegram:
         out, and the app cannot tell whether it did."""
         self._time_out_after.add(method)
 
+    def break_next(self, method: str, *, times: int = 1) -> None:
+        """Make the next `times` `method` requests raise an unexpected (non-HTTP) error,
+        like a bug in the app or a library."""
+        self._broken[method] += times
+
     async def wait_for(self, method: str) -> list[dict[str, Any]]:
         """Wait until at least one `method` request has been delivered."""
         async with self._arrived:
@@ -132,6 +138,10 @@ class FakeTelegram:
     async def _handle(self, request: httpx.Request) -> httpx.Response:
         method = request.url.path.rsplit("/", 1)[-1]
         payload = json.loads(request.content) if request.content else {}
+        if self._broken[method]:
+            self._broken[method] -= 1
+            self.requests.append(SentRequest(method, payload, delivered=False))
+            raise RuntimeError(f"unexpected error in {method}")
         failure = self._failures[method].popleft() if self._failures[method] else None
         sent = SentRequest(method, payload, delivered=failure is None)
         self.requests.append(sent)

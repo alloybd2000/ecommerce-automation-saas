@@ -27,6 +27,7 @@ TEST_DATABASE_URL = ADMIN_DATABASE_URL.rsplit("/", 1)[0] + f"/{TEST_DATABASE_NAM
 
 BOT_TOKEN = "123456:TEST-TOKEN"
 WEBHOOK_SECRET = "test-webhook-secret"
+TICK_SECRET = "test-tick-secret"
 TELEGRAM_API = "https://telegram.test"
 OPERATOR_TELEGRAM_ID = 111_111
 STRANGER_TELEGRAM_ID = 999_999
@@ -66,6 +67,7 @@ def settings(database_url: str) -> Settings:
         telegram_bot_token=BOT_TOKEN,
         telegram_webhook_secret=WEBHOOK_SECRET,
         telegram_api_base=TELEGRAM_API,
+        tick_secret=TICK_SECRET,
         jobs_run_worker=False,
         # Retry transient failures immediately so tests don't wait on backoff.
         jobs_retry_base_delay_seconds=0,

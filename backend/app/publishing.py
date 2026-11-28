@@ -3,8 +3,11 @@ reports the result in the review summary and deletes the draft.
 
 At most once: a delivery is committed as `sending` before its post is sent. It is sent
 again only when the send certainly did not happen (Telegram refused it, or the
-connection never opened). When that is unclear (no answer came back, or the process
-died mid-send), it is reported as unknown rather than risking a second post.
+connection never opened). When that is unclear (no answer came back, a server error, or
+the process died mid-send), it is reported as unknown rather than risking a second post.
+
+Never stuck: the job is safe to run again after any error, so it retries them all.
+If it still gives up, startup and /tick queue it again (`resume_interrupted`).
 """
 
 import logging
@@ -25,7 +28,6 @@ from app.jobs import MAX_RETRIES, Jobs, tasks
 from app.log import log_context
 from app.models import Channel, Delivery, Draft
 from app.telegram.client import TelegramClient, TelegramError
-from app.telegram.tasks import permanent_errors_ignored
 from app.telegram.updates import ForwardedContent
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,7 @@ CHANNEL_PROBLEM = {
     ChannelStatus.BOT_NOT_ADMIN: "bot not admin",
     ChannelStatus.UNREACHABLE: "unreachable",
 }
+CHANNEL_REMOVED = "channel removed"
 MAYBE_POSTED = "may have been posted; check the channel"
 
 
@@ -51,22 +54,32 @@ async def start(db: AsyncSession, draft: Draft) -> bool:
     """Queue one delivery per destination channel of the draft's operator and mark the
     draft publishing; the caller commits. False (and nothing changes) when the operator
     has no channels."""
-    channel_ids = list(
-        await db.scalars(
-            select(Channel.id).where(Channel.user_id == draft.user_id).order_by(Channel.created_at)
+    rows = (
+        await db.execute(
+            select(Channel.id, Channel.title, Channel.username)
+            .where(Channel.user_id == draft.user_id)
+            .order_by(Channel.created_at, Channel.id)
         )
-    )
-    if not channel_ids:
+    ).all()
+    if not rows:
         return False
     db.add_all(
-        Delivery(draft_id=draft.id, channel_id=c, status=DeliveryStatus.QUEUED) for c in channel_ids
+        Delivery(
+            draft_id=draft.id,
+            channel_id=row.id,
+            channel_name=_name(row.title, row.username),
+            position=position,
+            status=DeliveryStatus.QUEUED,
+        )
+        for position, row in enumerate(rows)
     )
     draft.status = DraftStatus.PUBLISHING
     return True
 
 
 async def resume_interrupted(sessionmaker: async_sessionmaker[AsyncSession], jobs: Jobs) -> None:
-    """Queue publishing again for drafts a previous process left half-published."""
+    """Queue publishing again for drafts left half-published: by a previous process, or
+    by a job that gave up. Harmless when the job is still queued or running."""
     async with sessionmaker() as db:
         draft_ids = list(
             await db.scalars(select(Draft.id).where(Draft.status == DraftStatus.PUBLISHING))
@@ -79,32 +92,37 @@ async def resume_interrupted(sessionmaker: async_sessionmaker[AsyncSession], job
 
 
 @tasks.task(name="publish", pass_context=True)
-async def publish_job(context: procrastinate.JobContext, draft_id: str) -> None:
+async def publish_job(
+    context: procrastinate.JobContext, draft_id: str, announce: bool = False
+) -> None:
     settings: Settings = context.additional_context["settings"]
+    jobs: Jobs = context.additional_context["jobs"]
     assert context.job is not None
     publisher = _Publisher(
         context.additional_context["sessionmaker"],
         context.additional_context["telegram"],
+        jobs,
         uuid.UUID(draft_id),
         send_timeout=timedelta(seconds=settings.publishing_send_timeout_seconds),
     )
     with log_context(draft_id=draft_id):
-        await publisher.show_progress()
+        if announce and context.job.attempts == 0:
+            await publisher.show_progress()
         await publisher.settle_interrupted()
         while (claimed := await publisher.claim_next()) is not None:
             await publisher.deliver(claimed, last_attempt=context.job.attempts >= MAX_RETRIES)
         if not await publisher.finish():
             # Another process may still be sending; look again once it must have finished.
-            await context.app.configure_task(
-                "publish", schedule_in={"seconds": settings.publishing_send_timeout_seconds}
-            ).defer_async(draft_id=draft_id)
+            await jobs.defer_publish(
+                uuid.UUID(draft_id), in_seconds=settings.publishing_send_timeout_seconds
+            )
 
 
 @dataclass(frozen=True)
 class _Claimed:
     delivery_id: uuid.UUID
-    channel_id: uuid.UUID
-    chat_id: int
+    # None when the operator removed the channel after approving the draft.
+    channel: Channel | None
     content: ForwardedContent
 
 
@@ -127,20 +145,24 @@ class _Result:
 class _Publisher:
     sessionmaker: async_sessionmaker[AsyncSession]
     telegram: TelegramClient
+    jobs: Jobs
     draft_id: uuid.UUID
     send_timeout: timedelta
 
     async def show_progress(self) -> None:
-        """Replace the review buttons with "Publishing…" in the summary."""
+        """Replace the review buttons with "Publishing…" in the summary. Best effort: it
+        never holds up the publishing itself."""
         async with self.sessionmaker() as db:
             draft = await db.get(Draft, self.draft_id)
             if draft is None or draft.summary_message_id is None:
                 return
             total = await db.scalar(select(func.count()).where(Delivery.draft_id == self.draft_id))
-        with permanent_errors_ignored("progress not shown"):
+        try:
             await self.telegram.edit_message_text(
                 draft.operator_chat_id, draft.summary_message_id, _progress(total or 0)
             )
+        except TelegramError as error:
+            logger.info("progress not shown: %s", error.description)
 
     async def settle_interrupted(self) -> None:
         """A delivery still `sending` long after it started was interrupted: its post may
@@ -162,14 +184,14 @@ class _Publisher:
         async with self.sessionmaker() as db:
             row = (
                 await db.execute(
-                    select(Delivery, Channel.chat_id, Draft.forwarded_content)
-                    .join(Channel, Channel.id == Delivery.channel_id)
+                    select(Delivery, Channel, Draft.forwarded_content)
+                    .outerjoin(Channel, Channel.id == Delivery.channel_id)
                     .join(Draft, Draft.id == Delivery.draft_id)
                     .where(
                         Delivery.draft_id == self.draft_id,
                         Delivery.status == DeliveryStatus.QUEUED,
                     )
-                    .order_by(Channel.created_at, Channel.id)
+                    .order_by(Delivery.position)
                     .limit(1)
                     .with_for_update(of=Delivery, skip_locked=True)
                 )
@@ -181,73 +203,78 @@ class _Publisher:
             delivery.claimed_at = datetime.now(UTC)
             delivery.attempts += 1
             await db.commit()
-            return _Claimed(
-                delivery.id,
-                delivery.channel_id,
-                row.chat_id,
-                ForwardedContent.from_json(row.forwarded_content),
-            )
+            return _Claimed(delivery.id, row[1], ForwardedContent.from_json(row[2]))
 
     async def deliver(self, claimed: _Claimed, *, last_attempt: bool) -> None:
-        """Re-check the bot's rights, then send. A transient error before anything was
-        sent queues the delivery again and re-raises, so the job's retry policy
-        (app.jobs.TransientErrorRetry) runs it later."""
+        """Re-check the bot's rights, then send. An error before anything was sent
+        queues the delivery again and re-raises, so the job's retry runs it later."""
+        if claimed.channel is None:
+            await self._settle(claimed.delivery_id, DeliveryStatus.FAILED, CHANNEL_REMOVED)
+            return
+        chat_id = claimed.channel.chat_id
         try:
-            status = await channels.bot_status(self.telegram, claimed.chat_id)
+            status = await channels.bot_status(self.telegram, chat_id)
+            await self._record_channel_status(claimed.channel.id, status)
         except channels.TelegramUnavailable as unavailable:
-            await self._not_sent(claimed, unavailable.error, last_attempt)
+            await self._not_sent(claimed, unavailable.error.description, last_attempt)
             if last_attempt:
                 return
             raise unavailable.error from None
-        await self._record_channel_status(claimed.channel_id, status)
+        except Exception as error:
+            await self._not_sent(claimed, repr(error), last_attempt=False)
+            raise
         if status is not ChannelStatus.OK:
             await self._settle(claimed.delivery_id, DeliveryStatus.FAILED, CHANNEL_PROBLEM[status])
             return
         try:
-            message_id = await drafts.send_post(self.telegram, claimed.chat_id, claimed.content)
+            message_id = await drafts.send_post(self.telegram, chat_id, claimed.content)
         except TelegramError as error:
-            if error.outcome_unknown:
+            if error.may_have_taken_effect:
                 await self._settle(claimed.delivery_id, DeliveryStatus.UNKNOWN, error.description)
                 return
-            await self._not_sent(claimed, error, last_attempt)
+            await self._not_sent(claimed, error.description, last_attempt, error.is_transient)
             if error.is_transient and not last_attempt:
                 raise
+            return
+        except Exception as error:
+            logger.exception("unexpected error while sending")
+            await self._settle(claimed.delivery_id, DeliveryStatus.UNKNOWN, repr(error))
             return
         await self._settle(claimed.delivery_id, DeliveryStatus.SENT, message_ids=[message_id])
 
     async def finish(self) -> bool:
-        """Once every delivery has finished: show the result in the review summary and
-        delete the draft with its deliveries. False while a delivery is still sending."""
+        """Once every delivery has finished: queue the result for the review summary and
+        delete the draft with its deliveries. False while a delivery is still sending.
+        No Telegram call is made while the draft is locked."""
         async with self.sessionmaker() as db:
             draft = await db.get(Draft, self.draft_id, with_for_update=True)
             if draft is None:
                 return True
             rows = (
                 await db.execute(
-                    select(Delivery.status, Delivery.last_error, Channel.title, Channel.username)
-                    .join(Channel, Channel.id == Delivery.channel_id)
+                    select(Delivery.status, Delivery.last_error, Delivery.channel_name)
                     .where(Delivery.draft_id == self.draft_id)
-                    .order_by(Channel.created_at, Channel.id)
+                    .order_by(Delivery.position)
                 )
             ).all()
             if any(r.status in (DeliveryStatus.QUEUED, DeliveryStatus.SENDING) for r in rows):
                 return False
             results = [
-                _Result(DeliveryStatus(r.status), r.last_error, _name(r.title, r.username))
-                for r in rows
+                _Result(DeliveryStatus(r.status), r.last_error, r.channel_name) for r in rows
             ]
-            draft.status = _draft_outcome(results)
+            outcome = _draft_outcome(results)
             if draft.summary_message_id is not None:
-                with permanent_errors_ignored("publishing result not shown"):
-                    await self.telegram.edit_message_text(
-                        draft.operator_chat_id, draft.summary_message_id, _report(results)
-                    )
+                # Queued before the draft goes, and retried on its own: showing the
+                # result never holds up deleting the draft.
+                await self.jobs.defer_edit_message(
+                    draft.operator_chat_id, draft.summary_message_id, _report(outcome, results)
+                )
             await db.delete(draft)
             await db.commit()
-            sent = sum(1 for r in results if r.status == DeliveryStatus.SENT)
-            with log_context(status=draft.status, sent=sent, channels=len(results)):
-                logger.info("draft finished")
-            return True
+        sent = sum(1 for r in results if r.status == DeliveryStatus.SENT)
+        with log_context(status=outcome, sent=sent, channels=len(results)):
+            logger.info("draft finished")
+        return True
 
     async def _record_channel_status(self, channel_id: uuid.UUID, status: ChannelStatus) -> None:
         async with self.sessionmaker() as db:
@@ -256,11 +283,13 @@ class _Publisher:
                 channels.record_status(channel, status)
                 await db.commit()
 
-    async def _not_sent(self, claimed: _Claimed, error: TelegramError, last_attempt: bool) -> None:
+    async def _not_sent(
+        self, claimed: _Claimed, reason: str, last_attempt: bool, transient: bool = True
+    ) -> None:
         """Nothing went out: queue it for the job's retry, unless retrying cannot help."""
-        retry = error.is_transient and not last_attempt
+        retry = transient and not last_attempt
         status = DeliveryStatus.QUEUED if retry else DeliveryStatus.FAILED
-        await self._settle(claimed.delivery_id, status, error.description)
+        await self._settle(claimed.delivery_id, status, reason)
 
     async def _settle(
         self,
@@ -279,26 +308,32 @@ class _Publisher:
 
 
 def _draft_outcome(results: list[_Result]) -> DraftStatus:
-    if all(r.status == DeliveryStatus.SENT for r in results):
+    statuses = {r.status for r in results}
+    if statuses == {DeliveryStatus.SENT}:
         return DraftStatus.PUBLISHED
-    if all(r.status == DeliveryStatus.FAILED for r in results):
+    if DeliveryStatus.SENT in statuses:
+        return DraftStatus.PARTIALLY_PUBLISHED
+    if statuses == {DeliveryStatus.FAILED}:
         return DraftStatus.FAILED
-    return DraftStatus.PARTIALLY_PUBLISHED
+    return DraftStatus.UNCONFIRMED
+
+
+def _channels(count: int) -> str:
+    return f"{count} channel{'s' if count != 1 else ''}"
 
 
 def _progress(total: int) -> str:
-    return f"Publishing to {total} channel{'s' if total != 1 else ''}…"
+    return f"Publishing to {_channels(total)}…"
 
 
-def _report(results: list[_Result]) -> str:
+def _report(outcome: DraftStatus, results: list[_Result]) -> str:
     sent = sum(1 for r in results if r.status == DeliveryStatus.SENT)
-    total = len(results)
-    if sent == total:
-        headline = f"Published to {total} channel{'s' if total != 1 else ''} ✓"
-    elif all(r.status == DeliveryStatus.FAILED for r in results):
-        headline = "Publishing failed"
-    else:
-        headline = f"Published to {sent} of {total} channels"
+    headline = {
+        DraftStatus.PUBLISHED: f"Published to {_channels(len(results))} ✓",
+        DraftStatus.PARTIALLY_PUBLISHED: f"Published to {sent} of {_channels(len(results))}",
+        DraftStatus.FAILED: "Publishing failed",
+        DraftStatus.UNCONFIRMED: "Couldn't confirm the post in any channel",
+    }[outcome]
     return "\n".join([headline, *(r.line for r in results)])
 
 

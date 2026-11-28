@@ -24,6 +24,8 @@ class DraftStatus(StrEnum):
     PUBLISHED = "published"
     PARTIALLY_PUBLISHED = "partially_published"
     FAILED = "failed"
+    # No delivery is known to have gone out, but some may have.
+    UNCONFIRMED = "unconfirmed"
     REJECTED = "rejected"
 
 
