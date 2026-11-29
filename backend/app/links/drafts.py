@@ -4,14 +4,15 @@ import logging
 import uuid
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.drafts import DraftStatus
 from app.links import pipeline
+from app.links.content import replace_urls
 from app.links.expander import LinkExpander
 from app.links.merchants import MerchantAdapter
-from app.links.pipeline import LinkResult
+from app.links.pipeline import LinkResult, LinkStatus
 from app.log import log_context
 from app.models import Draft, LinkResultRow
 from app.telegram.updates import ForwardedContent
@@ -65,6 +66,32 @@ async def link_results(db: AsyncSession, draft_id: uuid.UUID) -> list[LinkResult
     ]
 
 
+def converted_content(draft: Draft, links: list[LinkResult]) -> ForwardedContent:
+    """The processed post with each merchant product link put back as it will be
+    published: the affiliate link, or the clean URL for a link without one."""
+    processed = ForwardedContent.from_json(draft.processed_content or draft.forwarded_content)
+    return replace_urls(
+        processed,
+        [(link.location, url) for link in links if (url := link.published_url) is not None],
+    )
+
+
+def has_failed_links(links: list[LinkResult]) -> bool:
+    return any(link.status == LinkStatus.FAILED for link in links)
+
+
+async def retry_failed_links(db: AsyncSession, draft_id: uuid.UUID) -> int:
+    """Make the draft's failed links wait to be converted again. Returns how many."""
+    retried = await db.execute(
+        update(LinkResultRow)
+        .where(LinkResultRow.draft_id == draft_id, LinkResultRow.status == LinkStatus.FAILED)
+        .values(status=LinkStatus.PENDING, error=None)
+    )
+    return int(getattr(retried, "rowcount", 0) or 0)
+
+
 def publishable_content(draft: Draft) -> ForwardedContent:
-    """The post as it will be published: processed, once its links are."""
-    return ForwardedContent.from_json(draft.processed_content or draft.forwarded_content)
+    """The post as it will be published, once its links are converted."""
+    return ForwardedContent.from_json(
+        draft.publishable_content or draft.processed_content or draft.forwarded_content
+    )

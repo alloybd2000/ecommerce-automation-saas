@@ -11,6 +11,7 @@ from app.config import Settings
 from app.db import create_engine, create_sessionmaker
 from app.health import router as health_router
 from app.jobs import Jobs
+from app.links.conversion import MerchantPacer
 from app.links.expander import LinkExpander
 from app.links.merchants import merchant_http_client
 from app.portal.api import router as portal_router
@@ -56,6 +57,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "link_expander": link_expander,
             "vault": vault,
             "merchant_http": merchant_http,
+            # Spaces calls to merchants across every job of this process.
+            "merchant_pacer": MerchantPacer(
+                settings.merchant_call_gap_min_seconds, settings.merchant_call_gap_max_seconds
+            ),
         }
         jobs = Jobs(settings, dependencies)
         # Jobs that queue further jobs reach the queue through their context too.

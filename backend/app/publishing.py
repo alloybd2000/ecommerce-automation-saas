@@ -211,7 +211,11 @@ class _Publisher:
                     select(
                         Delivery,
                         Channel,
-                        func.coalesce(Draft.processed_content, Draft.forwarded_content),
+                        func.coalesce(
+                            Draft.publishable_content,
+                            Draft.processed_content,
+                            Draft.forwarded_content,
+                        ),
                     )
                     .outerjoin(Channel, Channel.id == Delivery.channel_id)
                     .join(Draft, Draft.id == Delivery.draft_id)

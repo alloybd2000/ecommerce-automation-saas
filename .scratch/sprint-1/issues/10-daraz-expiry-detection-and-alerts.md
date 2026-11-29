@@ -13,3 +13,7 @@
 - [ ] `/health` includes each operator's Daraz connection status.
 - [ ] cron-job.org job configured to call `/tick` every 6 hours (setup steps noted in this ticket).
 - [ ] Tests (seam 1): `/tick` without the secret → refused; expired session → one alert across two ticks; new cookies then expiry again → a second alert; expiry during conversion → links fail fast, one alert, Retry after new cookies succeeds.
+
+## Comments
+
+**2026-11-29 (from ticket 09):** conversion already handles a login error. It marks the connection Expired (`connections.record_expired`) and fails the draft's remaining Daraz links fast with reason "connection expired" (`app/links/conversion.py`). The single alert is not sent yet. Retry after new cookies works and is tested in `tests/test_affiliate_conversion.py`.

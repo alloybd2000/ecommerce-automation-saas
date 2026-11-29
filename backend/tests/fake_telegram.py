@@ -61,6 +61,8 @@ class FakeTelegram:
     _time_out_after: set[str] = field(default_factory=set)
     _broken: defaultdict[str, int] = field(default_factory=lambda: defaultdict(int))
     channels: dict[int, FakeChannel] = field(default_factory=dict)
+    # (chat ID, message ID) of messages the bot deleted.
+    deleted: set[tuple[int, int]] = field(default_factory=set)
 
     @property
     def bot_id(self) -> int:
@@ -131,8 +133,16 @@ class FakeTelegram:
         return [r for r in self.requests if r.delivered and _has_callback_buttons(r.payload)]
 
     def posts(self, method: str) -> list[dict[str, Any]]:
-        """Payloads of accepted `method` requests, leaving out review summaries."""
-        return [p for p in self.calls(method) if not _has_callback_buttons(p)]
+        """Payloads of accepted `method` requests, leaving out review summaries and
+        messages the bot deleted again."""
+        return [
+            r.payload
+            for r in self.requests
+            if r.method == method
+            and r.delivered
+            and not _has_callback_buttons(r.payload)
+            and (r.payload.get("chat_id"), r.message_id) not in self.deleted
+        ]
 
     def attempts(self, method: str) -> int:
         """How many `method` requests arrived, accepted or not."""
@@ -166,6 +176,9 @@ class FakeTelegram:
         if method in ("getChat", "getChatMember"):
             return self._chat_method(method, payload)
         if method == "answerCallbackQuery":
+            return httpx.Response(200, json={"ok": True, "result": True})
+        if method == "deleteMessage":
+            self.deleted.add((payload["chat_id"], payload["message_id"]))
             return httpx.Response(200, json={"ok": True, "result": True})
 
         sent.message_id = (

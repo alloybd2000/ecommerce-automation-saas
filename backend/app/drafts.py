@@ -179,3 +179,24 @@ async def send_post(telegram: TelegramClient, chat_id: int, content: ForwardedCo
             chat_id, content.text or "", content.entities, reply_markup=content.reply_markup
         )
     return [int(sent["message_id"])]
+
+
+async def edit_post(
+    telegram: TelegramClient, chat_id: int, message_ids: list[int], content: ForwardedContent
+) -> None:
+    """Show `content` in a post sent earlier with send_post (its media unchanged): the
+    preview, after a retry converted more of its links."""
+    first = message_ids[0]
+    if content.media:
+        # An album carries its caption on its first item, and no buttons.
+        await telegram.edit_message_caption(
+            chat_id,
+            first,
+            content.text,
+            content.entities,
+            reply_markup=None if len(content.media) > 1 else content.reply_markup,
+        )
+    else:
+        await telegram.edit_message_text(
+            chat_id, first, content.text or "", content.entities, reply_markup=content.reply_markup
+        )

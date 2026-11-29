@@ -114,3 +114,18 @@ def forwarded_album(
         )
         for i, file_id in enumerate(file_ids)
     ]
+
+
+def utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def entity(kind: str, text: str, part: str, **extra: Any) -> dict[str, Any]:
+    """A `kind` entity over the first occurrence of `part` in `text`."""
+    start = text.index(part)
+    return {
+        "type": kind,
+        "offset": utf16_len(text[:start]),
+        "length": utf16_len(part),
+        **extra,
+    }

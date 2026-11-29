@@ -87,11 +87,48 @@ class TelegramClient:
             payload["link_preview_options"] = {"is_disabled": True}
         return await self._call("sendMessage", payload)
 
-    async def edit_message_text(self, chat_id: int, message_id: int, text: str) -> dict[str, Any]:
-        """Replace a message's text. Its inline buttons are removed."""
-        return await self._call(
-            "editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": text}
-        )
+    async def edit_message_text(
+        self,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        entities: list[dict[str, Any]] | None = None,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+        link_preview: bool = True,
+    ) -> dict[str, Any]:
+        """Replace a message's text. Its inline buttons are replaced by `reply_markup`
+        (removed without it)."""
+        payload: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id, "text": text}
+        if entities:
+            payload["entities"] = entities
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        if not link_preview:
+            payload["link_preview_options"] = {"is_disabled": True}
+        return await self._call("editMessageText", payload)
+
+    async def edit_message_caption(
+        self,
+        chat_id: int,
+        message_id: int,
+        caption: str | None,
+        caption_entities: list[dict[str, Any]] | None = None,
+        *,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Replace a media message's caption, and its inline buttons as edit_message_text."""
+        payload: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id}
+        if caption:
+            payload["caption"] = caption
+        if caption_entities:
+            payload["caption_entities"] = caption_entities
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        return await self._call("editMessageCaption", payload)
+
+    async def delete_message(self, chat_id: int, message_id: int) -> dict[str, Any]:
+        return await self._call("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
 
     async def answer_callback_query(
         self, callback_query_id: str, text: str | None = None

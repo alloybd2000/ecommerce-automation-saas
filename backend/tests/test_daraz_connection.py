@@ -3,7 +3,6 @@ wipe (ticket 08)."""
 
 import base64
 import json
-from typing import Any
 
 import httpx
 import pytest
@@ -12,36 +11,10 @@ from fastapi import FastAPI
 from app.config import Settings
 from app.main import create_app
 from tests.conftest import OPERATOR_TELEGRAM_ID, OTHER_OPERATOR_TELEGRAM_ID, LogIn, Portal
-from tests.fake_daraz import FakeDaraz
+from tests.fake_daraz import FakeDaraz, cookie_editor_export
 from tests.review_helpers import stored_text
 
 SESSION_COOKIES = {"lzd_sid": "s3cr3t-session-id-4417", "_tb_token_": "s3cr3t-tb-token-9921"}
-
-
-def cookie_editor_export(
-    cookies: dict[str, str], *, domain: str = ".daraz.com.bd", **extra: Any
-) -> str:
-    """Cookies as Cookie-Editor's "Export → JSON" writes them."""
-    return json.dumps(
-        [
-            {
-                "domain": domain,
-                "expirationDate": 1799999999.5,
-                "hostOnly": not domain.startswith("."),
-                "httpOnly": True,
-                "name": name,
-                "path": "/",
-                "sameSite": "lax",
-                "secure": True,
-                "session": False,
-                "storeId": "0",
-                "value": value,
-                **extra,
-            }
-            for name, value in cookies.items()
-        ],
-        indent=4,
-    )
 
 
 async def connected_operator(log_in: LogIn, fake_daraz: FakeDaraz) -> Portal:
@@ -348,12 +321,6 @@ async def test_connections_need_a_logged_in_operator(client: httpx.AsyncClient) 
     response = await client.get("/api/connections/daraz")
 
     assert response.status_code == 401
-
-
-@pytest.fixture
-def settings(settings: Settings, request: pytest.FixtureRequest) -> Settings:
-    marker = request.node.get_closest_marker("settings")
-    return settings.model_copy(update=marker.kwargs if marker else {})
 
 
 @pytest.mark.settings(credentials_master_key="")

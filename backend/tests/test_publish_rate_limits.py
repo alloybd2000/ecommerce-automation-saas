@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 
-from app.config import Settings
 from tests.conftest import OPERATOR_TELEGRAM_ID, LogIn, RunJobs, Webhook
 from tests.fake_telegram import FakeTelegram, SentRequest
 from tests.review_helpers import CHANNELS, operator_with_channels, press
@@ -17,12 +16,6 @@ from tests.updates import forwarded_album, forwarded_post
 FIRST, SECOND = CHANNELS
 # Scheduling jitter allowed when checking a wait happened.
 SLACK = 0.05
-
-
-@pytest.fixture
-def settings(settings: Settings, request: pytest.FixtureRequest) -> Settings:
-    marker = request.node.get_closest_marker("settings")
-    return settings.model_copy(update=marker.kwargs if marker else {})
 
 
 async def publish_one_after_another(

@@ -1,32 +1,17 @@
 """Daraz link detection and cleaning (ticket 07): the review summary lists the Daraz links
 found in a forwarded post and its other links; links back to the master channel are
-removed. Nothing is converted yet."""
+removed. The operator here has no Daraz connection, so Daraz links are not converted:
+they fail, and are shown with their clean URLs."""
 
 from typing import Any
 
 import pytest
 
-from app.config import Settings
 from tests.conftest import LogIn, Webhook
 from tests.fake_telegram import FakeTelegram, SentRequest
 from tests.fake_web import FakeWeb
 from tests.review_helpers import CHANNELS, operator_with_channels, press
-from tests.updates import forwarded_post
-
-
-def utf16_len(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2
-
-
-def entity(kind: str, text: str, part: str, **extra: Any) -> dict[str, Any]:
-    """A `kind` entity over the first occurrence of `part` in `text`."""
-    start = text.index(part)
-    return {
-        "type": kind,
-        "offset": utf16_len(text[:start]),
-        "length": utf16_len(part),
-        **extra,
-    }
+from tests.updates import entity, forwarded_post
 
 
 def summary_lines(summary: SentRequest) -> list[str]:
@@ -44,8 +29,17 @@ async def forward(
 
 
 EARBUDS = "https://www.daraz.com.bd/products/earbuds-i401234567-s1800000001.html?spm=a2a0e.x"
+EARBUDS_CLEAN = "https://www.daraz.com.bd/products/earbuds-i401234567-s1800000001.html"
 FAN = "https://www.daraz.com.bd/products/walton-fan-i210987654.html"
 WATCH = "https://www.daraz.com.bd/products/smart-watch-i366666666.html?laz_trackid=someone"
+WATCH_CLEAN = "https://www.daraz.com.bd/products/smart-watch-i366666666.html"
+
+NOT_CONNECTED = "Daraz isn't connected. Paste your cookies in the portal."
+NO_DARAZ = "ℹ No Daraz links found — publishing earns nothing"
+
+
+def failed(count: int) -> str:
+    return f"⚠ {count} of {count} link{'s' if count > 1 else ''} failed: {NOT_CONNECTED}"
 
 
 async def test_daraz_links_in_text_behind_text_and_in_buttons_are_listed(
@@ -65,16 +59,25 @@ async def test_daraz_links_in_text_behind_text_and_in_buttons_are_listed(
 
     summary = await forward(send_update, run_jobs, fake_telegram, update)
 
-    assert summary_lines(summary)[:4] == [
+    assert summary_lines(summary)[:5] == [
         "Daraz ×3",
-        "• daraz:401234567:1800000001",
-        "• daraz:210987654",
-        "• daraz:366666666",
+        failed(3),
+        "• daraz:401234567:1800000001 ✗",
+        "• daraz:210987654 ✗",
+        "• daraz:366666666 ✗",
     ]
-    # Nothing is converted yet: the preview is the post as forwarded.
+    # Not converted, but cleaned: no tracking or other affiliate's code is left.
+    cleaned = text.replace(EARBUDS, EARBUDS_CLEAN)
     [preview] = fake_telegram.posts("sendMessage")
-    assert preview["text"] == text
-    assert preview["entities"] == update["message"]["entities"]
+    assert preview["text"] == cleaned
+    assert preview["entities"] == [
+        entity("url", cleaned, EARBUDS_CLEAN),
+        entity("text_link", cleaned, "grab it here", url=FAN),
+        entity("bold", cleaned, "50% off!"),
+    ]
+    assert preview["reply_markup"] == {
+        "inline_keyboard": [[{"text": "Buy watch", "url": WATCH_CLEAN}]]
+    }
 
 
 MASTER = {
@@ -122,7 +125,7 @@ async def test_links_and_mentions_of_the_master_channel_are_removed(
     )
 
     summary = await forward(send_update, run_jobs, fake_telegram, update)
-    await press(send_update, summary, "Publish now", presser=operator)
+    await press(send_update, summary, "Publish anyway", presser=operator)
     await run_jobs()
 
     expected_text = "Fan: grab it here\nMore deals:\nJoin for more!\nChannel: follow us"
@@ -137,10 +140,11 @@ async def test_links_and_mentions_of_the_master_channel_are_removed(
     [preview, *published] = fake_telegram.posts("sendMessage")
     sent = [{k: post.get(k) for k in expected} for post in [preview, *published]]
     assert sent == [expected] * (1 + len(CHANNELS))
-    assert summary_lines(summary)[:3] == [
+    assert summary_lines(summary)[:4] == [
         "Daraz ×2",
-        "• daraz:210987654",
-        "• daraz:210987654",
+        failed(2),
+        "• daraz:210987654 ✗",
+        "• daraz:210987654 ✗",
     ]
     assert "Removed 5 links to the master channel." in summary_lines(summary)
 
@@ -165,9 +169,10 @@ async def test_other_links_are_kept_and_listed(
 
     summary = await forward(send_update, run_jobs, fake_telegram, update)
 
-    assert summary_lines(summary)[:5] == [
+    assert summary_lines(summary)[:6] == [
         "Daraz ×1",
-        "• daraz:210987654",
+        failed(1),
+        "• daraz:210987654 ✗",
         "Other links: 2",
         "• https://othershop.example/item/9",
         "• https://t.me/other_channel",
@@ -195,10 +200,10 @@ async def test_a_daraz_short_link_is_expanded_to_its_product(
 
     summary = await forward(send_update, run_jobs, fake_telegram, update)
 
-    assert summary_lines(summary)[:2] == ["Daraz ×1", "• daraz:366666666"]
-    # Nothing is converted yet.
+    assert summary_lines(summary)[:3] == ["Daraz ×1", failed(1), "• daraz:366666666 ✗"]
+    # The short link gives way to its product's clean URL.
     [preview] = fake_telegram.posts("sendMessage")
-    assert preview["text"] == text
+    assert preview["text"] == "Watch: " + WATCH_CLEAN
 
 
 async def test_shorteners_are_followed_through_redirects_and_page_refreshes(
@@ -227,7 +232,11 @@ async def test_shorteners_are_followed_through_redirects_and_page_refreshes(
 
     summary = await forward(send_update, run_jobs, fake_telegram, update)
 
-    assert summary_lines(summary)[:2] == ["Daraz ×1", "• daraz:401234567:1800000001"]
+    assert summary_lines(summary)[:3] == [
+        "Daraz ×1",
+        failed(1),
+        "• daraz:401234567:1800000001 ✗",
+    ]
     # The product page itself is not fetched: its URL names the product.
     assert fake_web.requested == [
         "https://bit.ly/3deal",
@@ -269,12 +278,6 @@ async def test_expansion_gives_up_after_ten_redirects(
     assert len(loop) == 11
 
 
-@pytest.fixture
-def settings(settings: Settings, request: pytest.FixtureRequest) -> Settings:
-    marker = request.node.get_closest_marker("settings")
-    return settings.model_copy(update=marker.kwargs if marker else {})
-
-
 @pytest.mark.settings(link_expansion_timeout_seconds=0.5)
 async def test_expansion_gives_up_when_all_its_redirects_take_too_long(
     operator: int,
@@ -294,7 +297,8 @@ async def test_expansion_gives_up_when_all_its_redirects_take_too_long(
 
     summary = await forward(send_update, run_jobs, fake_telegram, update)
 
-    assert summary_lines(summary)[:2] == [
+    assert summary_lines(summary)[:3] == [
+        NO_DARAZ,
         "Other links: 1",
         "• https://bit.ly/hop0",
     ]
@@ -323,7 +327,11 @@ async def test_a_page_that_only_mentions_a_location_is_not_followed(
 
     summary = await forward(send_update, run_jobs, fake_telegram, update)
 
-    assert summary_lines(summary)[:2] == ["Other links: 1", "• https://othershop.example/item/9"]
+    assert summary_lines(summary)[:3] == [
+        NO_DARAZ,
+        "Other links: 1",
+        "• https://othershop.example/item/9",
+    ]
     assert fake_web.requested == ["https://othershop.example/item/9"]
 
 
@@ -342,7 +350,8 @@ async def test_a_malformed_link_is_kept_as_an_other_link(
 
     summary = await forward(send_update, run_jobs, fake_telegram, update)
 
-    assert summary_lines(summary)[:3] == [
+    assert summary_lines(summary)[:4] == [
+        NO_DARAZ,
         "Other links: 2",
         "• http://[bad/x",
         "• http://exa mple.com/x",

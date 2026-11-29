@@ -65,8 +65,10 @@ def database_url(migrated_database: str) -> str:
 
 
 @pytest.fixture
-def settings(database_url: str) -> Settings:
-    return Settings(
+def settings(database_url: str, request: pytest.FixtureRequest) -> Settings:
+    """`@pytest.mark.settings(**overrides)` changes them for one test."""
+    marker = request.node.get_closest_marker("settings")
+    defaults = Settings(
         database_url=database_url,
         telegram_bot_token=BOT_TOKEN,
         telegram_webhook_secret=WEBHOOK_SECRET,
@@ -78,7 +80,11 @@ def settings(database_url: str) -> Settings:
         jobs_run_worker=False,
         # Retry transient failures immediately so tests don't wait on backoff.
         jobs_retry_base_delay_seconds=0,
+        # Call Daraz without the human-like pauses, unless a test is about them.
+        merchant_call_gap_min_seconds=0,
+        merchant_call_gap_max_seconds=0,
     )
+    return defaults.model_copy(update=marker.kwargs if marker else {})
 
 
 @pytest.fixture

@@ -14,12 +14,11 @@ When one person does both, follow Part A and then Part B.
 | Log in to the portal with your Telegram account, see your name, and log out | Works |
 | Forward a post to the bot and get a **draft preview** back in the operator chat (text, formatting, links and a photo, video, animation, document or audio) | Works |
 | Rely on the bot ignoring strangers: anyone who isn't an allowlisted operator gets no reply | Works |
-| Convert Daraz links into your affiliate links | Not yet (tickets 07–09) |
-| Publish a draft to your destination channels with Publish / Reject buttons | Not yet (tickets 04–05) |
-| Forward albums (several photos in one post) and posts with buttons | Not yet (ticket 06) |
+| Convert Daraz links into your affiliate links | Works in tests; live conversion waits for ticket 02 to capture Daraz's real link generator request |
+| Publish a draft to your destination channels with Publish / Reject buttons | Works |
+| Forward albums (several photos in one post) and posts with buttons | Works |
 
-For now a preview shows the forwarded post exactly as it will look. Nothing is published
-anywhere yet.
+A preview shows the post exactly as it will be published, with your affiliate links in it.
 
 ---
 
@@ -107,8 +106,11 @@ ignores your messages.
    only reacts to forwarded posts.
 2. In a channel or group (a **master channel**), long-press a post → **Forward** → choose
    the bot.
-3. Within a few seconds the bot sends back a **draft preview**: the same text, formatting,
-   links and media, exactly as it would be published.
+3. The bot answers **Converting…** at once. Within a few seconds that message makes way
+   for the **draft preview**: the same text, formatting and media, with every Daraz link
+   (shown in the text, behind text, or in a button) replaced by your affiliate link, at the
+   same place, exactly as it would be published. Under it comes the **review summary**
+   (B4).
 
 What the bot does with other messages:
 
@@ -141,7 +143,21 @@ logs you out, the status turns **Expired**: log in again and paste fresh cookies
 Treat the exported cookies like your password: they let anyone holding them act as you in
 the dashboard. Paste them only into the portal.
 
-### B4. If the bot doesn't reply
+### B4. Review a draft
+
+The review summary lists the post's Daraz links and says how converting them went:
+
+| The summary says | Buttons | What happens |
+|---|---|---|
+| `Daraz ×2 ✓` | **Publish now**, **Reject** | Every Daraz link is your affiliate link. |
+| `⚠ 1 of 2 links failed: <reason>` | **Retry**, **Publish anyway**, **Reject** | Failed links show their clean URL (tracking and other affiliates' codes removed), which earns nothing. **Retry** converts only the failed links again, after you've fixed the cause (for example pasted fresh cookies, B3); the preview and summary update in place. **Publish anyway** publishes them with the clean URL. |
+| `ℹ No Daraz links found — publishing earns nothing` | **Publish now**, **Reject** | The post is published as it is. |
+
+Each product's affiliate link is kept for 7 days and reused, so forwarding the same
+product again doesn't ask Daraz again. Calls to Daraz are spaced 1–2 seconds apart, so a
+post with many new products takes a few seconds longer.
+
+### B5. If the bot doesn't reply
 
 | Symptom | Likely cause and fix |
 |---|---|

@@ -3,51 +3,81 @@ what pressing them does."""
 
 import logging
 import uuid
+from collections.abc import Sequence
+from datetime import timedelta
 from typing import Any
 
 import procrastinate
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import drafts, publishing
+from app.config import Settings
 from app.identity import resolve_operator
 from app.jobs import Jobs, tasks
-from app.links.drafts import link_results, process_links, publishable_content
-from app.links.merchants import enabled_adapters
+from app.links.conversion import Converter
+from app.links.drafts import (
+    converted_content,
+    has_failed_links,
+    link_results,
+    process_links,
+    retry_failed_links,
+)
+from app.links.merchants import MerchantAdapter, enabled_adapters
 from app.links.summary import link_summary
 from app.log import log_context
 from app.models import Draft
-from app.telegram import tasks as telegram_tasks  # noqa: F401 - registers its jobs
-from app.telegram.client import TelegramClient
+from app.telegram import tasks as telegram_tasks
+from app.telegram.client import TelegramClient, TelegramError
 from app.telegram.updates import ButtonPress
 
 logger = logging.getLogger(__name__)
 
 PUBLISH = "publish"
+PUBLISH_ANYWAY = "publish_anyway"
+RETRY = "retry"
 REJECT = "reject"
 
+CONVERTING = "Converting…"
 READY_SUMMARY = "Ready to publish to your destination channels."
+FAILED_SUMMARY = (
+    "Retry, or publish anyway: failed links go out with their clean URLs, which earn nothing."
+)
 
 
-def review_buttons(draft_id: uuid.UUID) -> dict[str, Any]:
+def _button(text: str, action: str, draft_id: uuid.UUID) -> dict[str, str]:
+    return {"text": text, "callback_data": f"{action}:{draft_id}"}
+
+
+def review_buttons(draft_id: uuid.UUID, *, failed_links: bool = False) -> dict[str, Any]:
     """The inline keyboard of a ready draft. Each button carries "<action>:<draft id>"."""
-    return {
-        "inline_keyboard": [
-            [
-                {"text": "Publish now", "callback_data": f"{PUBLISH}:{draft_id}"},
-                {"text": "Reject", "callback_data": f"{REJECT}:{draft_id}"},
-            ]
+    if failed_links:
+        row = [
+            _button("Retry", RETRY, draft_id),
+            _button("Publish anyway", PUBLISH_ANYWAY, draft_id),
+            _button("Reject", REJECT, draft_id),
         ]
-    }
+    else:
+        row = [_button("Publish now", PUBLISH, draft_id), _button("Reject", REJECT, draft_id)]
+    return {"inline_keyboard": [row]}
+
+
+def summary_text(link_lines: list[str], *, failed_links: bool) -> str:
+    return "\n".join([*link_lines, FAILED_SUMMARY if failed_links else READY_SUMMARY])
 
 
 async def send_summary(
-    telegram: TelegramClient, chat_id: int, draft_id: uuid.UUID, link_lines: list[str]
+    telegram: TelegramClient,
+    chat_id: int,
+    draft_id: uuid.UUID,
+    link_lines: list[str],
+    *,
+    failed_links: bool = False,
 ) -> int:
     """Send the summary with the review buttons. Returns its message ID."""
     sent = await telegram.send_message(
         chat_id,
-        "\n".join([*link_lines, READY_SUMMARY]),
-        reply_markup=review_buttons(draft_id),
+        summary_text(link_lines, failed_links=failed_links),
+        reply_markup=review_buttons(draft_id, failed_links=failed_links),
         # The summary lists links; previews of them would only crowd the chat.
         link_preview=False,
     )
@@ -57,39 +87,129 @@ async def send_summary(
 # Retries follow the jobs' shared policy (app.jobs.TransientErrorRetry).
 @tasks.task(name="send_preview", pass_context=True)
 async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> None:
-    sessionmaker: async_sessionmaker[AsyncSession] = context.additional_context["sessionmaker"]
-    telegram: TelegramClient = context.additional_context["telegram"]
-    adapters = enabled_adapters()
+    """Convert a draft's links and show it for review: its preview and summary the first
+    time, or both updated after a retry."""
+    dependencies = context.additional_context
+    sessionmaker: async_sessionmaker[AsyncSession] = dependencies["sessionmaker"]
+    telegram: TelegramClient = dependencies["telegram"]
+    settings: Settings = dependencies["settings"]
+    adapters = enabled_adapters(dependencies["merchant_http"])
+    converter = Converter(
+        sessionmaker,
+        dependencies["vault"],
+        dependencies["merchant_pacer"],
+        timedelta(seconds=settings.affiliate_link_cache_seconds),
+    )
     with log_context(draft_id=draft_id):
+        if not await _acknowledge(sessionmaker, telegram, uuid.UUID(draft_id)):
+            logger.info("preview skipped, draft not waiting for a preview")
+            return
         await process_links(
             sessionmaker,
             uuid.UUID(draft_id),
             adapters=adapters,
-            expander=context.additional_context["link_expander"],
+            expander=dependencies["link_expander"],
         )
-        async with sessionmaker() as session:
-            draft = await session.get(Draft, uuid.UUID(draft_id), with_for_update=True)
-            if draft is None or draft.status != drafts.DraftStatus.CONVERTING:
-                logger.info("preview skipped, draft not waiting for a preview")
-                return
-            with log_context(operator_id=draft.user_id):
-                # Two steps, each recorded once done, so a retry after the summary failed
-                # does not send the preview again.
-                if not draft.preview_message_ids:
-                    draft.preview_message_ids = await drafts.send_post(
-                        telegram, draft.operator_chat_id, publishable_content(draft)
-                    )
-                    await session.commit()
-                    logger.info("preview sent")
-                    # The commit released the row lock; take it again for the next step.
-                    await session.refresh(draft, with_for_update=True)
-                links = link_summary(await link_results(session, draft.id), adapters)
-                draft.summary_message_id = await send_summary(
-                    telegram, draft.operator_chat_id, draft.id, links
+        await converter.convert(uuid.UUID(draft_id), adapters)
+        await _show_for_review(sessionmaker, telegram, uuid.UUID(draft_id), adapters)
+
+
+async def _acknowledge(
+    sessionmaker: async_sessionmaker[AsyncSession], telegram: TelegramClient, draft_id: uuid.UUID
+) -> bool:
+    """Tell the operator the draft is being worked on: a "Converting…" message the first
+    time, or the summary saying so (without its buttons) on a retry. False when the draft
+    is not waiting for that."""
+    async with sessionmaker() as db:
+        draft = await db.get(Draft, draft_id, with_for_update=True)
+        if draft is None or draft.status != drafts.DraftStatus.CONVERTING:
+            return False
+        if draft.summary_message_id is not None:
+            with telegram_tasks.permanent_errors_ignored("summary not edited"):
+                await telegram.edit_message_text(
+                    draft.operator_chat_id, draft.summary_message_id, CONVERTING
                 )
-                draft.status = drafts.DraftStatus.READY
+        elif not draft.preview_message_ids and draft.ack_message_id is None:
+            sent = await telegram.send_message(draft.operator_chat_id, CONVERTING)
+            draft.ack_message_id = int(sent["message_id"])
+            await db.commit()
+        return True
+
+
+async def _show_for_review(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    telegram: TelegramClient,
+    draft_id: uuid.UUID,
+    adapters: Sequence[MerchantAdapter],
+) -> None:
+    """Show the converted draft: its preview, then the summary with the review buttons,
+    and the draft is ready. Each step is recorded once done, so a retry of the job does
+    not repeat it."""
+    async with sessionmaker() as session:
+        draft = await session.get(Draft, draft_id, with_for_update=True)
+        if draft is None or draft.status != drafts.DraftStatus.CONVERTING:
+            return
+        chat_id = draft.operator_chat_id
+        with log_context(operator_id=draft.user_id):
+            links = await link_results(session, draft.id)
+            content = converted_content(draft, links)
+            if not draft.preview_message_ids:
+                draft.preview_message_ids = await drafts.send_post(telegram, chat_id, content)
+                draft.publishable_content = content.to_json()
                 await session.commit()
+                logger.info("preview sent")
+                # The commit released the row lock; take it again for the next step.
+                await session.refresh(draft, with_for_update=True)
+            elif draft.publishable_content != content.to_json():
+                with telegram_tasks.permanent_errors_ignored("preview not edited"):
+                    await drafts.edit_post(telegram, chat_id, draft.preview_message_ids, content)
+                draft.publishable_content = content.to_json()
+                await session.commit()
+                logger.info("preview updated")
+                await session.refresh(draft, with_for_update=True)
+            failed = has_failed_links(links)
+            lines = link_summary(links, adapters)
+            if draft.summary_message_id is not None and not await _edit_summary(
+                telegram, draft, lines, failed_links=failed
+            ):
+                draft.summary_message_id = None
+            if draft.summary_message_id is None:
+                draft.summary_message_id = await send_summary(
+                    telegram, chat_id, draft.id, lines, failed_links=failed
+                )
+                await session.commit()
+                await session.refresh(draft, with_for_update=True)
+            if draft.ack_message_id is not None:
+                # The preview and summary take the acknowledgement's place.
+                with telegram_tasks.permanent_errors_ignored("acknowledgement not deleted"):
+                    await telegram.delete_message(chat_id, draft.ack_message_id)
+                draft.ack_message_id = None
+            draft.status = drafts.DraftStatus.READY
+            await session.commit()
+            with log_context(failed_links=failed):
                 logger.info("review summary sent")
+
+
+async def _edit_summary(
+    telegram: TelegramClient, draft: Draft, lines: list[str], *, failed_links: bool
+) -> bool:
+    """Show the result in the existing summary; False if Telegram refuses for good (the
+    operator deleted it), so a new one is sent."""
+    assert draft.summary_message_id is not None
+    try:
+        await telegram.edit_message_text(
+            draft.operator_chat_id,
+            draft.summary_message_id,
+            summary_text(lines, failed_links=failed_links),
+            reply_markup=review_buttons(draft.id, failed_links=failed_links),
+            link_preview=False,
+        )
+    except TelegramError as error:
+        if error.is_transient:
+            raise
+        logger.info("summary not edited: %s", error.description)
+        return False
+    return True
 
 
 # Short notices shown to the presser (Telegram shows at most 200 characters).
@@ -100,6 +220,8 @@ ALREADY_PUBLISHING = "This draft is already being published."
 NO_CHANNELS = "Register a destination channel in the portal first."
 PUBLISHING_NOTICE = "Publishing…"
 REJECTED_NOTICE = "Rejected."
+RETRYING_NOTICE = "Retrying…"
+NOTHING_TO_RETRY = "Nothing to retry."
 REJECTED_SUMMARY = "Rejected. The draft was deleted."
 
 
@@ -116,7 +238,7 @@ async def _act(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> str:
         draft_id = uuid.UUID(raw_id)
     except ValueError:
         return GONE
-    if action not in (PUBLISH, REJECT):
+    if action not in (PUBLISH, PUBLISH_ANYWAY, RETRY, REJECT):
         return GONE
     user_id = await resolve_operator(db, press.presser_id)
     # Lock the draft so two presses (a double tap) are decided one after the other.
@@ -131,7 +253,8 @@ async def _act(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> str:
         await db.rollback()
         return ALREADY_PUBLISHING if status == drafts.DraftStatus.PUBLISHING else NOT_READY
     with log_context(operator_id=draft.user_id, draft_id=draft.id):
-        if action == PUBLISH:
+        if action in (PUBLISH, PUBLISH_ANYWAY):
+            # Publish anyway publishes the draft as previewed: failed links clean.
             if not await publishing.start(db, draft):
                 await db.rollback()
                 return NO_CHANNELS
@@ -139,6 +262,15 @@ async def _act(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> str:
             await jobs.defer_publish(draft.id, announce=True)
             logger.info("publish approved")
             return PUBLISHING_NOTICE
+        if action == RETRY:
+            if not await retry_failed_links(db, draft.id):
+                await db.rollback()
+                return NOTHING_TO_RETRY
+            draft.status = drafts.DraftStatus.CONVERTING
+            await db.commit()
+            await jobs.defer_send_preview(draft.id)
+            logger.info("retry requested")
+            return RETRYING_NOTICE
         chat_id, summary_message_id = draft.operator_chat_id, draft.summary_message_id
         await db.delete(draft)
         await db.commit()

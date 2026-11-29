@@ -212,3 +212,62 @@ def remove(content: ForwardedContent, locations: list[Location]) -> Removal:
         master_channel=content.master_channel,
     )
     return Removal(edited, tuple(deletions), moved_buttons)
+
+
+def _moved(position: int, start: int, end: int, new_end: int, *, closing: bool) -> int:
+    """Where a position ends up when the text from `start` to `end` is replaced by text
+    ending at `new_end`. An entity edge inside the replaced span moves to its edge
+    (`closing`: the entity's end)."""
+    if position <= start:
+        return position
+    if position >= end:
+        return position + new_end - end
+    return new_end if closing else start
+
+
+def replace_urls(content: ForwardedContent, urls: list[tuple[Location, str]]) -> ForwardedContent:
+    """Put a new URL at each location: a URL shown in the text is replaced (and the
+    entities moved to match), a link behind text or a URL button gets the new target.
+    Nothing else in the post changes."""
+    targets = {
+        (loc.offset, loc.length): url for loc, url in urls if loc.kind == LocationKind.TEXT_LINK
+    }
+    entities = [
+        {**e, "url": targets[(e["offset"], e["length"])]}
+        if e.get("type") == "text_link" and (e["offset"], e["length"]) in targets
+        else e
+        for e in content.entities
+    ]
+    text = _Text(content.text or "")
+    shown = sorted(
+        ((loc, url) for loc, url in urls if loc.kind == LocationKind.TEXT),
+        key=lambda pair: pair[0].offset,
+        reverse=True,
+    )
+    # From the end backwards, so the next location's offsets are still the original ones.
+    for loc, url in shown:
+        start, end = loc.offset, loc.offset + loc.length
+        replacement = url.encode("utf-16-le")
+        text.units = text.units[: 2 * start] + replacement + text.units[2 * end :]
+        new_end = start + len(replacement) // 2
+        moved = []
+        for e in entities:
+            first = _moved(e["offset"], start, end, new_end, closing=False)
+            last = _moved(e["offset"] + e["length"], start, end, new_end, closing=True)
+            moved.append({**e, "offset": first, "length": last - first})
+        entities = moved
+
+    buttons = {(loc.row, loc.column): url for loc, url in urls if loc.kind == LocationKind.BUTTON}
+    return ForwardedContent(
+        text=str(text) if content.text is not None else None,
+        entities=entities,
+        media=content.media,
+        buttons=[
+            [
+                {**button, "url": buttons[(r, c)]} if (r, c) in buttons else button
+                for c, button in enumerate(row)
+            ]
+            for r, row in enumerate(content.buttons)
+        ],
+        master_channel=content.master_channel,
+    )

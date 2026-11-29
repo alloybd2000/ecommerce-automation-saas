@@ -15,8 +15,14 @@ from app.telegram.updates import ForwardedContent, MasterChannel
 
 
 class LinkStatus(StrEnum):
-    # A merchant product link, waiting to be converted (ticket 09).
+    # A merchant product link, waiting to be converted.
     PENDING = "pending"
+    # Converted into the operator's affiliate link by the merchant's link generator…
+    CONVERTED = "converted"
+    # … or with the affiliate link made for the same product earlier.
+    CACHED = "cached"
+    # Not converted (`error` says why): published with its clean URL unless retried.
+    FAILED = "failed"
     # A merchant link that names no product: one of its other pages, or a short link
     # that could not be expanded (`error` says which).
     UNRESOLVED = "unresolved"
@@ -39,6 +45,7 @@ class LinkResult:
     merchant: str | None = None
     product_key: str | None = None
     clean_url: str | None = None
+    affiliate_url: str | None = None
     error: str | None = None
 
     # The keys of to_json(), also the columns of its stored row (app.models.LinkResultRow).
@@ -50,6 +57,7 @@ class LinkResult:
         "merchant",
         "product_key",
         "clean_url",
+        "affiliate_url",
         "error",
     )
 
@@ -62,6 +70,7 @@ class LinkResult:
             "merchant": self.merchant,
             "product_key": self.product_key,
             "clean_url": self.clean_url,
+            "affiliate_url": self.affiliate_url,
             "error": self.error,
         }
 
@@ -75,8 +84,27 @@ class LinkResult:
             merchant=data.get("merchant"),
             product_key=data.get("product_key"),
             clean_url=data.get("clean_url"),
+            affiliate_url=data.get("affiliate_url"),
             error=data.get("error"),
         )
+
+    @property
+    def is_product(self) -> bool:
+        """A merchant product link: one to convert, converted, or failed."""
+        return self.status in _PRODUCT_STATUSES
+
+    @property
+    def published_url(self) -> str | None:
+        """What a product link becomes in the published post: the operator's affiliate
+        link, or the clean URL while it has none (so no other affiliate is credited)."""
+        if not self.is_product:
+            return None
+        return self.affiliate_url or self.clean_url
+
+
+_PRODUCT_STATUSES = frozenset(
+    {LinkStatus.PENDING, LinkStatus.CONVERTED, LinkStatus.CACHED, LinkStatus.FAILED}
+)
 
 
 @dataclass(frozen=True)

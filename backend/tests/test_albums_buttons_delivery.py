@@ -20,7 +20,7 @@ from tests.updates import forwarded_album, forwarded_post
 
 SHOP_BUTTONS = {
     "inline_keyboard": [
-        [{"text": "Buy now", "url": "https://www.daraz.com.bd/products/x-i123.html"}],
+        [{"text": "Buy now", "url": "https://othershop.example/item/123"}],
         [
             {"text": "More deals", "url": "https://t.me/deals_master"},
             # Another bot's button: it would do nothing once republished by this bot.
@@ -30,7 +30,7 @@ SHOP_BUTTONS = {
 }
 URL_BUTTONS = {
     "inline_keyboard": [
-        [{"text": "Buy now", "url": "https://www.daraz.com.bd/products/x-i123.html"}],
+        [{"text": "Buy now", "url": "https://othershop.example/item/123"}],
         [{"text": "More deals", "url": "https://t.me/deals_master"}],
     ]
 }

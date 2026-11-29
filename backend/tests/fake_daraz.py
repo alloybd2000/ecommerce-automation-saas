@@ -8,9 +8,12 @@ captured the real link generator request yet; when it does, both change together
 
 import itertools
 import json
+import time
+from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
+from typing import Any
 
 import httpx
 import respx
@@ -20,58 +23,114 @@ GENERATOR_URL = f"{DASHBOARD}/api/link/generate"
 LOGIN_URL = "https://member.daraz.com.bd/user/login"
 
 
+# The affiliate account of a test's (first) operator.
+ACCOUNT = "AFF"
+
+
 @dataclass
 class GeneratorCall:
     product_url: str
     cookies: dict[str, str]
+    # The affiliate account whose session made the call.
+    account: str
+    # When it arrived (time.monotonic()).
+    at: float = field(default_factory=time.monotonic)
 
 
 @dataclass
 class FakeDaraz:
-    # The cookies of the logged-in dashboard session the fake accepts.
-    session_cookies: dict[str, str] = field(default_factory=dict)
+    # Affiliate account -> the cookies of its logged-in dashboard session. An account's
+    # links are "https://s.daraz.com.bd/s.<account><n>".
+    sessions: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Generator calls the fake answered with a link.
     calls: list[GeneratorCall] = field(default_factory=list)
-    _logged_out: bool = False
-    _fail_next: int | None = None
-    _codes: Iterator[int] = field(default_factory=lambda: itertools.count(1))
-    # Product URL -> the affiliate link the generator made for it.
-    links: dict[str, str] = field(default_factory=dict)
+    # Every request that reached the dashboard, answered or refused.
+    attempts: int = 0
+    _fail: list[int] = field(default_factory=list)
+    _expire_after: int | None = None
+    _codes: defaultdict[str, Iterator[int]] = field(
+        default_factory=lambda: defaultdict(lambda: itertools.count(1))
+    )
+    # (account, product URL) -> the affiliate link the generator made for it.
+    links: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def install(self, router: respx.MockRouter) -> None:
         router.route(host="adsense.daraz.com.bd").mock(side_effect=self._handle)
 
-    def log_in(self, cookies: dict[str, str]) -> None:
-        """The operator logs in to the dashboard; these are its session's cookies."""
-        self.session_cookies = dict(cookies)
-        self._logged_out = False
+    def log_in(self, cookies: dict[str, str], *, account: str = ACCOUNT) -> None:
+        """Someone logs in to the dashboard as `account`; these are its session's cookies
+        (replacing any earlier session of the account)."""
+        self.sessions[account] = dict(cookies)
 
-    def end_session(self) -> None:
-        """The session expires: every request is sent to the login page."""
-        self._logged_out = True
+    def end_session(self, account: str | None = None) -> None:
+        """The account's session (every session, by default) expires: its requests are
+        sent to the login page."""
+        for name in [account] if account else list(self.sessions):
+            self.sessions.pop(name, None)
 
-    def fail_next(self, status: int) -> None:
-        """The next generator call fails with this status (Daraz having trouble)."""
-        self._fail_next = status
+    def fail_next(self, status: int, *, times: int = 1) -> None:
+        """The next `times` generator calls fail with this status (Daraz having trouble)."""
+        self._fail += [status] * times
+
+    def expire_after(self, calls: int) -> None:
+        """Every session expires once the generator has made `calls` links."""
+        self._expire_after = calls
+
+    def made_for(self, account: str, product_url: str) -> str:
+        """The affiliate link the generator made for `account`'s product."""
+        return self.links[(account, product_url)]
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
-        if (status := self._fail_next) is not None:
-            self._fail_next = None
-            return httpx.Response(status, text="<html>Service unavailable</html>")
+        self.attempts += 1
+        if self._fail:
+            return httpx.Response(self._fail.pop(0), text="<html>Service unavailable</html>")
         sent = SimpleCookie()
         sent.load(request.headers.get("Cookie", ""))
         cookies = {name: morsel.value for name, morsel in sent.items()}
-        logged_in = (
-            not self._logged_out
-            and bool(self.session_cookies)
-            and all(cookies.get(k) == v for k, v in self.session_cookies.items())
+        account = next(
+            (
+                name
+                for name, session in self.sessions.items()
+                if session and all(cookies.get(k) == v for k, v in session.items())
+            ),
+            None,
         )
-        if not logged_in:
+        if account is None:
             return httpx.Response(302, headers={"Location": f"{LOGIN_URL}?redirect=adsense"})
         if request.method != "POST" or str(request.url) != GENERATOR_URL:
             return httpx.Response(404)
         product_url = json.loads(request.content)["url"]
-        self.calls.append(GeneratorCall(product_url, cookies))
+        self.calls.append(GeneratorCall(product_url, cookies, account))
         link = self.links.setdefault(
-            product_url, f"https://s.daraz.com.bd/s.AFF{next(self._codes)}"
+            (account, product_url),
+            f"https://s.daraz.com.bd/s.{account}{next(self._codes[account])}",
         )
+        if len(self.calls) == self._expire_after:
+            self.end_session()
         return httpx.Response(200, json={"success": True, "data": {"link": link}})
+
+
+def cookie_editor_export(
+    cookies: dict[str, str], *, domain: str = ".daraz.com.bd", **extra: Any
+) -> str:
+    """Cookies as Cookie-Editor's "Export → JSON" writes them."""
+    return json.dumps(
+        [
+            {
+                "domain": domain,
+                "expirationDate": 1799999999.5,
+                "hostOnly": not domain.startswith("."),
+                "httpOnly": True,
+                "name": name,
+                "path": "/",
+                "sameSite": "lax",
+                "secure": True,
+                "session": False,
+                "storeId": "0",
+                "value": value,
+                **extra,
+            }
+            for name, value in cookies.items()
+        ],
+        indent=4,
+    )

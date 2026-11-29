@@ -21,7 +21,7 @@ from app.links.merchants import (
     GenerationFailed,
     MerchantAdapter,
 )
-from app.models import MerchantConnection
+from app.models import AffiliateLinkCache, MerchantConnection
 from app.vault import Vault
 
 NOT_CONNECTED_REASON = "Paste your cookies first: this merchant isn't connected."
@@ -110,6 +110,7 @@ async def save(
         )
         .returning(MerchantConnection)
     )
+    await _forget_affiliate_links(db, user_id, adapter.id)
     await db.commit()
     return _view(adapter.id, row)
 
@@ -136,33 +137,63 @@ async def verify(
     await db.commit()
     affiliate_url: str | None = None
     error: str | None = None
-    changes: dict[str, object]
     try:
         affiliate_url = await adapter.generate(adapter.test_product, creds)
-        changes = {
-            "status": ConnectionState.ACTIVE.value,
-            "last_verified_at": datetime.now(UTC),
-            "last_error": None,
-        }
+        await record_verified(db, user_id, adapter.id, connected_at)
     except ConnectionExpired as expired:
         error = str(expired)
-        changes = {"status": ConnectionState.EXPIRED.value, "last_error": error}
+        await record_expired(db, user_id, adapter.id, connected_at, error)
     except GenerationFailed as failed:
         error = failed.reason
-        changes = {"last_error": error}
-    # Only if these credentials are still the saved ones: new cookies pasted during the
-    # call are not marked with what the old ones showed.
+        await _record(db, user_id, adapter.id, connected_at, last_error=error)
+    return VerifyResult(await view(db, user_id, adapter), affiliate_url, error)
+
+
+async def record_verified(
+    db: AsyncSession, user_id: uuid.UUID, merchant: str, connected_at: datetime
+) -> None:
+    """The merchant made a link with the credentials saved at `connected_at`."""
+    await _record(
+        db,
+        user_id,
+        merchant,
+        connected_at,
+        status=ConnectionState.ACTIVE.value,
+        last_verified_at=datetime.now(UTC),
+        last_error=None,
+    )
+
+
+async def record_expired(
+    db: AsyncSession, user_id: uuid.UUID, merchant: str, connected_at: datetime, error: str
+) -> None:
+    """The merchant asked to log in again when given the credentials saved at
+    `connected_at`."""
+    await _record(
+        db, user_id, merchant, connected_at, status=ConnectionState.EXPIRED.value, last_error=error
+    )
+
+
+async def _record(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    merchant: str,
+    connected_at: datetime,
+    **changes: object,
+) -> None:
+    """Record what a call to the merchant showed, and commit. Only if those credentials
+    are still the saved ones: new cookies pasted during the call are not marked with what
+    the old ones showed."""
     await db.execute(
         update(MerchantConnection)
         .where(
             MerchantConnection.user_id == user_id,
-            MerchantConnection.merchant == adapter.id,
+            MerchantConnection.merchant == merchant,
             MerchantConnection.connected_at == connected_at,
         )
         .values(**changes)
     )
     await db.commit()
-    return VerifyResult(await view(db, user_id, adapter), affiliate_url, error)
 
 
 async def disconnect(db: AsyncSession, user_id: uuid.UUID, adapter: MerchantAdapter) -> None:
@@ -172,4 +203,16 @@ async def disconnect(db: AsyncSession, user_id: uuid.UUID, adapter: MerchantAdap
             MerchantConnection.user_id == user_id, MerchantConnection.merchant == adapter.id
         )
     )
+    await _forget_affiliate_links(db, user_id, adapter.id)
     await db.commit()
+
+
+async def _forget_affiliate_links(db: AsyncSession, user_id: uuid.UUID, merchant: str) -> None:
+    """Drop the operator's cached affiliate links for the merchant: new or wiped
+    credentials may be another affiliate account's, whose links the old ones are not."""
+    await db.execute(
+        delete(AffiliateLinkCache).where(
+            AffiliateLinkCache.user_id == user_id,
+            AffiliateLinkCache.product_key.startswith(f"{merchant}:", autoescape=True),
+        )
+    )

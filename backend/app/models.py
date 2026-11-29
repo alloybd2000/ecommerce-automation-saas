@@ -75,9 +75,13 @@ class Draft(Base):
     operator_chat_id: Mapped[int] = mapped_column(BigInteger)
     # ForwardedContent.to_json() (app/telegram/updates.py)
     forwarded_content: Mapped[dict[str, Any]] = mapped_column(JSONB)
-    # The post as it will be published, once its links are processed (same shape). Null
-    # until then; the draft's link results are stored with it.
+    # The post once its links are processed, with merchant links still as forwarded (same
+    # shape). Null until then; the draft's link results are stored with it, their
+    # locations in this content.
     processed_content: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # The post as it will be published, its merchant links converted (same shape): what
+    # the preview shows. Null until the links are converted.
+    publishable_content: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(32))
     preview_message_ids: Mapped[list[int]] = mapped_column(JSONB, server_default="[]")
     # Albums: the media group the parts share, the parts received so far as
@@ -88,6 +92,8 @@ class Draft(Base):
     last_part_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The message under the preview with the review buttons, edited with the result.
     summary_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    # "Converting…", sent when work on the draft starts; deleted once the preview is up.
+    ack_message_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -116,6 +122,20 @@ class LinkResultRow(Base):
     # app.links.pipeline.LinkStatus
     status: Mapped[str] = mapped_column(String(32))
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class AffiliateLinkCache(Base):
+    """An operator's affiliate link for a product, reused until it expires so the
+    merchant is asked as little as possible. Never shared between operators."""
+
+    __tablename__ = "affiliate_link_cache"
+    __table_args__ = (UniqueConstraint("user_id", "product_key"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    product_key: Mapped[str] = mapped_column(String(100))
+    affiliate_url: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class TelegramUpdate(Base):

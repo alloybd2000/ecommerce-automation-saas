@@ -64,6 +64,13 @@ class Settings(DatabaseSettings):
     credentials_master_key: str = ""
     # Calls to merchants' affiliate dashboards (link generator, session check).
     merchant_timeout_seconds: float = 10.0
+    # Calls to a merchant's link generator for one operator are spaced by a random gap
+    # in this range, so they look like a person working, not a flood.
+    merchant_call_gap_min_seconds: float = 1.0
+    merchant_call_gap_max_seconds: float = 2.0
+    # How long an operator's affiliate link for a product is reused before it is made
+    # again.
+    affiliate_link_cache_seconds: float = 7 * 24 * 60 * 60
 
     # Shared secret the external cron sends to POST /tick (ADR-0002). Empty refuses all.
     tick_secret: str = ""

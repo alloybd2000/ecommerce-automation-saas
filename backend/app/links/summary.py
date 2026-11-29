@@ -10,6 +10,9 @@ _MAX_LISTED = 10
 _MAX_URL_CHARS = 120
 
 
+_CONVERTED = frozenset({LinkStatus.CONVERTED, LinkStatus.CACHED})
+
+
 def _short(url: str) -> str:
     return url if len(url) <= _MAX_URL_CHARS else url[: _MAX_URL_CHARS - 1] + "…"
 
@@ -21,22 +24,40 @@ def _listed(items: list[str]) -> list[str]:
     return lines
 
 
+def _links(count: int) -> str:
+    return f"{count} link{'s' if count != 1 else ''}"
+
+
+def _item(link: LinkResult, failed: list[LinkResult], one_reason: bool) -> str:
+    if not link.is_product:
+        return f"{_short(link.original_url)} ({link.error})"
+    if link not in failed:
+        return str(link.product_key)
+    return f"{link.product_key} ✗" + ("" if one_reason else f" {link.error}")
+
+
 def link_summary(links: Sequence[LinkResult], adapters: Sequence[MerchantAdapter]) -> list[str]:
-    """Lines listing the post's merchant links (with product keys) and other links."""
+    """Lines listing the post's merchant links (with product keys, and whether each was
+    converted) and its other links."""
     lines: list[str] = []
     for adapter in adapters:
         mine = [link for link in links if link.merchant == adapter.id]
         if not mine:
             continue
-        lines.append(f"{adapter.name} ×{len(mine)}")
-        lines += _listed(
-            [
-                link.product_key
-                if link.status == LinkStatus.PENDING and link.product_key
-                else f"{_short(link.original_url)} ({link.error})"
-                for link in mine
-            ]
-        )
+        products = [link for link in mine if link.is_product]
+        failed = [link for link in products if link.status not in _CONVERTED]
+        done = len(products) == len(mine) and not failed
+        lines.append(f"{adapter.name} ×{len(mine)}" + (" ✓" if done else ""))
+        # One reason for every failed link is given once, in the warning.
+        one_reason = len({link.error for link in failed}) == 1
+        if failed:
+            why = f": {failed[0].error}" if one_reason else " (reasons below)"
+            lines.append(f"⚠ {len(failed)} of {_links(len(products))} failed{why}")
+
+        lines += _listed([_item(link, failed, one_reason) for link in mine])
+    if not any(link.merchant for link in links):
+        names = " or ".join(adapter.name for adapter in adapters)
+        lines.append(f"ℹ No {names} links found — publishing earns nothing")
     others = [link for link in links if link.status == LinkStatus.OTHER]
     if others:
         lines.append(f"Other links: {len(others)}")
