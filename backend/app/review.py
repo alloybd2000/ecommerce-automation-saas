@@ -11,11 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app import drafts, publishing
 from app.identity import resolve_operator
 from app.jobs import Jobs, tasks
+from app.links.drafts import link_results, process_links, publishable_content
+from app.links.merchants import enabled_adapters
+from app.links.summary import link_summary
 from app.log import log_context
 from app.models import Draft
 from app.telegram import tasks as telegram_tasks  # noqa: F401 - registers its jobs
 from app.telegram.client import TelegramClient
-from app.telegram.updates import ButtonPress, ForwardedContent
+from app.telegram.updates import ButtonPress
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +40,16 @@ def review_buttons(draft_id: uuid.UUID) -> dict[str, Any]:
     }
 
 
-async def send_summary(telegram: TelegramClient, chat_id: int, draft_id: uuid.UUID) -> int:
+async def send_summary(
+    telegram: TelegramClient, chat_id: int, draft_id: uuid.UUID, link_lines: list[str]
+) -> int:
     """Send the summary with the review buttons. Returns its message ID."""
     sent = await telegram.send_message(
-        chat_id, READY_SUMMARY, reply_markup=review_buttons(draft_id)
+        chat_id,
+        "\n".join([*link_lines, READY_SUMMARY]),
+        reply_markup=review_buttons(draft_id),
+        # The summary lists links; previews of them would only crowd the chat.
+        link_preview=False,
     )
     return int(sent["message_id"])
 
@@ -50,7 +59,14 @@ async def send_summary(telegram: TelegramClient, chat_id: int, draft_id: uuid.UU
 async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> None:
     sessionmaker: async_sessionmaker[AsyncSession] = context.additional_context["sessionmaker"]
     telegram: TelegramClient = context.additional_context["telegram"]
+    adapters = enabled_adapters()
     with log_context(draft_id=draft_id):
+        await process_links(
+            sessionmaker,
+            uuid.UUID(draft_id),
+            adapters=adapters,
+            expander=context.additional_context["link_expander"],
+        )
         async with sessionmaker() as session:
             draft = await session.get(Draft, uuid.UUID(draft_id), with_for_update=True)
             if draft is None or draft.status != drafts.DraftStatus.CONVERTING:
@@ -61,16 +77,15 @@ async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> 
                 # does not send the preview again.
                 if not draft.preview_message_ids:
                     draft.preview_message_ids = await drafts.send_post(
-                        telegram,
-                        draft.operator_chat_id,
-                        ForwardedContent.from_json(draft.forwarded_content),
+                        telegram, draft.operator_chat_id, publishable_content(draft)
                     )
                     await session.commit()
                     logger.info("preview sent")
                     # The commit released the row lock; take it again for the next step.
                     await session.refresh(draft, with_for_update=True)
+                links = link_summary(await link_results(session, draft.id), adapters)
                 draft.summary_message_id = await send_summary(
-                    telegram, draft.operator_chat_id, draft.id
+                    telegram, draft.operator_chat_id, draft.id, links
                 )
                 draft.status = drafts.DraftStatus.READY
                 await session.commit()

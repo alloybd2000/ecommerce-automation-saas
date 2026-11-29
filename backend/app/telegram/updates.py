@@ -22,15 +22,51 @@ class IncomingMessage:
 
 
 @dataclass(frozen=True)
+class MasterChannel:
+    """The channel or group a forwarded post came from, as far as Telegram tells: a
+    public one has a username; a private one only its chat ID."""
+
+    chat_id: int | None
+    username: str | None
+
+    def to_json(self) -> dict[str, Any]:
+        return {"chat_id": self.chat_id, "username": self.username}
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Self:
+        return cls(chat_id=data.get("chat_id"), username=data.get("username"))
+
+
+def master_channel(message: dict[str, Any]) -> MasterChannel | None:
+    """Where a forwarded message came from, when it came from a channel or group (not
+    from a person)."""
+    origin = message.get("forward_origin") or {}
+    chat = (
+        origin.get("chat")
+        if origin.get("type") == "channel"
+        else origin.get("sender_chat")
+        if origin.get("type") == "chat"
+        else message.get("forward_from_chat")  # Bot API before 7.0
+    )
+    if not isinstance(chat, dict) or ("id" not in chat and not chat.get("username")):
+        return None
+    return MasterChannel(
+        chat_id=int(chat["id"]) if "id" in chat else None, username=chat.get("username")
+    )
+
+
+@dataclass(frozen=True)
 class ForwardedContent:
     """What a forwarded post carries: text (the caption, when there is media), its
     Telegram entities, the media the bot can republish by `file_id` (several for an
-    album, in order), and its URL buttons (rows of {"text", "url"})."""
+    album, in order), its URL buttons (rows of {"text", "url"}), and the master channel
+    it was forwarded from (not published; links back to it are removed)."""
 
     text: str | None
     entities: list[dict[str, Any]] = field(default_factory=list)
     media: tuple[Media, ...] = ()
     buttons: list[list[dict[str, str]]] = field(default_factory=list)
+    master_channel: MasterChannel | None = None
 
     @classmethod
     def album(cls, parts: list[tuple[int, Self]]) -> Self:
@@ -51,6 +87,7 @@ class ForwardedContent:
             text=text or None,
             entities=entities,
             media=tuple(m for c in ordered for m in c.media),
+            master_channel=next((c.master_channel for c in ordered if c.master_channel), None),
         )
 
     @property
@@ -63,6 +100,7 @@ class ForwardedContent:
             "entities": self.entities,
             "media": [{"type": m.kind, "file_id": m.file_id} for m in self.media],
             "buttons": self.buttons,
+            "master_channel": self.master_channel and self.master_channel.to_json(),
         }
 
     @classmethod
@@ -72,6 +110,9 @@ class ForwardedContent:
             entities=data.get("entities") or [],
             media=tuple(Media(kind=m["type"], file_id=m["file_id"]) for m in data["media"]),
             buttons=data.get("buttons") or [],
+            master_channel=MasterChannel.from_json(data["master_channel"])
+            if data.get("master_channel")
+            else None,
         )
 
 
@@ -119,6 +160,7 @@ def is_forward(message: dict[str, Any]) -> bool:
 def forwarded_content(message: dict[str, Any]) -> ForwardedContent | None:
     """The content of a forwarded post, or None when it has nothing the system supports."""
     buttons = url_buttons(message)
+    origin = master_channel(message)
     media = find_media(message)
     if media is not None:
         return ForwardedContent(
@@ -126,10 +168,14 @@ def forwarded_content(message: dict[str, Any]) -> ForwardedContent | None:
             entities=message.get("caption_entities", []),
             media=(media,),
             buttons=buttons,
+            master_channel=origin,
         )
     if message.get("text"):
         return ForwardedContent(
-            text=message["text"], entities=message.get("entities", []), buttons=buttons
+            text=message["text"],
+            entities=message.get("entities", []),
+            buttons=buttons,
+            master_channel=origin,
         )
     return None
 

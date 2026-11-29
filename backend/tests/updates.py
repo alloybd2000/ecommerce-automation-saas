@@ -5,6 +5,14 @@ from typing import Any
 
 _update_ids = itertools.count(500_000)
 
+# The master channel posts are forwarded from, unless a test says otherwise.
+MASTER_CHANNEL_ORIGIN: dict[str, Any] = {
+    "type": "channel",
+    "chat": {"id": -1001234567890, "type": "channel", "title": "Deals Master"},
+    "message_id": 77,
+    "date": 1764230000,
+}
+
 
 def forwarded_post(
     from_user_id: int,
@@ -19,18 +27,14 @@ def forwarded_post(
     video_file_id: str | None = None,
     message_id: int = 42,
     update_id: int | None = None,
+    forward_origin: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     message: dict[str, Any] = {
         "message_id": message_id,
         "date": 1764230400,
         "chat": {"id": from_user_id, "type": "private", "first_name": "Op"},
         "from": {"id": from_user_id, "is_bot": False, "first_name": "Op"},
-        "forward_origin": {
-            "type": "channel",
-            "chat": {"id": -1001234567890, "type": "channel", "title": "Deals Master"},
-            "message_id": 77,
-            "date": 1764230000,
-        },
+        "forward_origin": forward_origin or MASTER_CHANNEL_ORIGIN,
     }
     if text is not None:
         message["text"] = text

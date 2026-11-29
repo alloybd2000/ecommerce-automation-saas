@@ -11,6 +11,7 @@ from app.config import Settings
 from app.db import create_engine, create_sessionmaker
 from app.health import router as health_router
 from app.jobs import Jobs
+from app.links.expander import LinkExpander
 from app.portal.api import router as portal_router
 from app.portal.channels import router as channels_router
 from app.telegram.client import TelegramClient
@@ -33,11 +34,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             http, api_base=settings.telegram_api_base, token=settings.telegram_bot_token
         )
         rate_limiter = SendRateLimiter(Limits.from_settings(settings))
+        # Links in forwarded posts lead anywhere: their own client, apart from Telegram's.
+        web_http = httpx.AsyncClient()
+        link_expander = LinkExpander(
+            web_http,
+            max_redirects=settings.link_expansion_max_redirects,
+            timeout_seconds=settings.link_expansion_timeout_seconds,
+        )
         dependencies = {
             "sessionmaker": sessionmaker,
             "telegram": telegram,
             "settings": settings,
             "rate_limiter": rate_limiter,
+            "link_expander": link_expander,
         }
         jobs = Jobs(settings, dependencies)
         # Jobs that queue further jobs reach the queue through their context too.
@@ -59,6 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             await jobs.close()
             await http.aclose()
+            await web_http.aclose()
             await engine.dispose()
 
     app = FastAPI(title="Affiliate Post Automation", lifespan=lifespan)

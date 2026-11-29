@@ -54,6 +54,11 @@ class Settings(DatabaseSettings):
     # process (the old one, during a deploy) may still be making it.
     publishing_send_timeout_seconds: float = 60.0
 
+    # Following a link in a forwarded post (shorteners): at most so many redirects
+    # (meta and script refreshes included), all within the timeout.
+    link_expansion_max_redirects: int = 10
+    link_expansion_timeout_seconds: float = 10.0
+
     # Shared secret the external cron sends to POST /tick (ADR-0002). Empty refuses all.
     tick_secret: str = ""
 

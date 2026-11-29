@@ -74,6 +74,9 @@ class Draft(Base):
     operator_chat_id: Mapped[int] = mapped_column(BigInteger)
     # ForwardedContent.to_json() (app/telegram/updates.py)
     forwarded_content: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # The post as it will be published, once its links are processed (same shape). Null
+    # until then; the draft's link results are stored with it.
+    processed_content: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(32))
     preview_message_ids: Mapped[list[int]] = mapped_column(JSONB, server_default="[]")
     # Albums: the media group the parts share, the parts received so far as
@@ -88,6 +91,30 @@ class Draft(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class LinkResultRow(Base):
+    """What the link pipeline made of one link in a draft (app.links.pipeline.LinkResult).
+    Deleted with the draft."""
+
+    __tablename__ = "link_results"
+    __table_args__ = (UniqueConstraint("draft_id", "position"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    draft_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("drafts.id", ondelete="CASCADE"))
+    # The link's place among the draft's links, in reading order.
+    position: Mapped[int] = mapped_column(Integer)
+    # app.links.content.Location.to_json()
+    location: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    original_url: Mapped[str] = mapped_column(Text)
+    resolved_url: Mapped[str | None] = mapped_column(Text)
+    merchant: Mapped[str | None] = mapped_column(String(32))
+    product_key: Mapped[str | None] = mapped_column(String(100))
+    clean_url: Mapped[str | None] = mapped_column(Text)
+    affiliate_url: Mapped[str | None] = mapped_column(Text)
+    # app.links.pipeline.LinkStatus
+    status: Mapped[str] = mapped_column(String(32))
+    error: Mapped[str | None] = mapped_column(Text)
 
 
 class TelegramUpdate(Base):

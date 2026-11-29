@@ -208,7 +208,11 @@ class _Publisher:
         async with self.sessionmaker() as db:
             rows = (
                 await db.execute(
-                    select(Delivery, Channel, Draft.forwarded_content)
+                    select(
+                        Delivery,
+                        Channel,
+                        func.coalesce(Draft.processed_content, Draft.forwarded_content),
+                    )
                     .outerjoin(Channel, Channel.id == Delivery.channel_id)
                     .join(Draft, Draft.id == Delivery.draft_id)
                     .where(

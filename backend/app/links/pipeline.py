@@ -1,0 +1,179 @@
+"""The link pipeline (merchant-agnostic): finds every link in a forwarded post and works
+out what each one is."""
+
+import asyncio
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from enum import StrEnum
+from typing import Any, ClassVar, Self
+
+from app.links import telegram
+from app.links.content import FoundLink, Location, LocationKind, find_links, remove
+from app.links.expander import ExpansionError, LinkExpander
+from app.links.merchants import MerchantAdapter
+from app.telegram.updates import ForwardedContent, MasterChannel
+
+
+class LinkStatus(StrEnum):
+    # A merchant product link, waiting to be converted (ticket 09).
+    PENDING = "pending"
+    # A merchant link that names no product: one of its other pages, or a short link
+    # that could not be expanded (`error` says which).
+    UNRESOLVED = "unresolved"
+    # Not a link of an enabled merchant: kept as it is.
+    OTHER = "other"
+    # A link or mention pointing back to the master channel: taken out of the post.
+    REMOVED = "removed"
+
+
+@dataclass(frozen=True)
+class LinkResult:
+    """What the pipeline made of one link. Locations of links still in the post are in
+    the processed post; those of removed links are in the forwarded one."""
+
+    location: Location
+    original_url: str
+    status: LinkStatus
+    # Where the link led once expanded (shorteners), when that differs.
+    resolved_url: str | None = None
+    merchant: str | None = None
+    product_key: str | None = None
+    clean_url: str | None = None
+    error: str | None = None
+
+    # The keys of to_json(), also the columns of its stored row (app.models.LinkResultRow).
+    FIELDS: ClassVar[tuple[str, ...]] = (
+        "location",
+        "original_url",
+        "status",
+        "resolved_url",
+        "merchant",
+        "product_key",
+        "clean_url",
+        "error",
+    )
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "location": self.location.to_json(),
+            "original_url": self.original_url,
+            "status": self.status.value,
+            "resolved_url": self.resolved_url,
+            "merchant": self.merchant,
+            "product_key": self.product_key,
+            "clean_url": self.clean_url,
+            "error": self.error,
+        }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> Self:
+        return cls(
+            location=Location.from_json(data["location"]),
+            original_url=data["original_url"],
+            status=LinkStatus(data["status"]),
+            resolved_url=data.get("resolved_url"),
+            merchant=data.get("merchant"),
+            product_key=data.get("product_key"),
+            clean_url=data.get("clean_url"),
+            error=data.get("error"),
+        )
+
+
+@dataclass(frozen=True)
+class ProcessedPost:
+    content: ForwardedContent
+    links: list[LinkResult]
+
+
+def _absolute(url: str) -> str:
+    """Telegram marks "daraz.com.bd/…" as a URL too; give it a scheme to parse it."""
+    return url if "://" in url else "https://" + url
+
+
+async def process(
+    content: ForwardedContent,
+    *,
+    adapters: Sequence[MerchantAdapter],
+    expander: LinkExpander,
+) -> ProcessedPost:
+    """Find every link in the post and work out what each one is; take out those that
+    point back to the master channel. Links are looked at concurrently."""
+    router = _Router(adapters, expander, content.master_channel)
+    classified = await asyncio.gather(*(router.classify(f) for f in find_links(content)))
+    links = [link for link in classified if link is not None]
+    removal = remove(
+        content, [link.location for link in links if link.status == LinkStatus.REMOVED]
+    )
+    return ProcessedPost(
+        removal.content,
+        [
+            link
+            if link.status == LinkStatus.REMOVED
+            else replace(link, location=removal.relocate(link.location))
+            for link in links
+        ],
+    )
+
+
+@dataclass(frozen=True)
+class _Router:
+    adapters: Sequence[MerchantAdapter]
+    expander: LinkExpander
+    master: MasterChannel | None
+
+    async def classify(self, found: FoundLink) -> LinkResult | None:
+        link = LinkResult(found.location, found.url, LinkStatus.OTHER)
+        if found.location.kind == LocationKind.MENTION:
+            if self.master is not None and telegram.mentions(found.url, self.master):
+                return replace(link, status=LinkStatus.REMOVED)
+            # Mentions of anyone else are not links.
+            return None
+        url = _absolute(found.url)
+        adapter = self._adapter(url)
+        if not self._understood(url):
+            # A shortener, a merchant's short link, or a host nobody knows: see where
+            # it leads.
+            try:
+                resolved = await self.expander.expand(url, arrived=self._understood)
+            except ExpansionError as error:
+                if adapter is None:
+                    return replace(link, error=f"could not expand: {error}")
+                return replace(
+                    link,
+                    status=LinkStatus.UNRESOLVED,
+                    merchant=adapter.id,
+                    error=f"could not expand: {error}",
+                )
+            if resolved != url:
+                link = replace(link, resolved_url=resolved)
+                url, adapter = resolved, self._adapter(resolved)
+        if self.master is not None and telegram.points_to(url, self.master):
+            return replace(link, status=LinkStatus.REMOVED)
+        if adapter is None:
+            return link
+        product = adapter.extract(url)
+        if product is None:
+            return replace(
+                link,
+                status=LinkStatus.UNRESOLVED,
+                merchant=adapter.id,
+                error="not a product page",
+            )
+        return replace(
+            link,
+            status=LinkStatus.PENDING,
+            merchant=adapter.id,
+            product_key=product.key,
+            clean_url=product.clean_url,
+        )
+
+    def _adapter(self, url: str) -> MerchantAdapter | None:
+        return next((a for a in self.adapters if a.matches(url)), None)
+
+    def _understood(self, url: str) -> bool:
+        """The URL says what it is without being fetched: a merchant's page (not a short
+        link), or a Telegram link."""
+        if telegram.is_telegram_link(url):
+            return True
+        adapter = self._adapter(url)
+        return adapter is not None and not adapter.is_short_link(url)

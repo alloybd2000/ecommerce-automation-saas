@@ -17,6 +17,7 @@ from app.config import Settings, libpq_url, sqlalchemy_url
 from app.identity import allowlist_telegram_user, remove_from_allowlist
 from app.main import create_app
 from tests.fake_telegram import FakeTelegram
+from tests.fake_web import FakeWeb
 from tests.telegram_login import signed_login
 
 ADMIN_DATABASE_URL = os.environ.get(
@@ -77,15 +78,31 @@ def settings(database_url: str) -> Settings:
 
 
 @pytest.fixture
-def fake_telegram() -> Iterator[FakeTelegram]:
-    fake = FakeTelegram(api_base=TELEGRAM_API, token=BOT_TOKEN)
+def outbound_http() -> Iterator[respx.MockRouter]:
+    """Every request the app makes goes to a fake (never to the real internet)."""
     with respx.mock(assert_all_called=False) as router:
-        fake.install(router)
-        yield fake
+        yield router
 
 
 @pytest.fixture
-async def app(settings: Settings, fake_telegram: FakeTelegram) -> AsyncIterator[FastAPI]:
+def fake_telegram(outbound_http: respx.MockRouter) -> FakeTelegram:
+    fake = FakeTelegram(api_base=TELEGRAM_API, token=BOT_TOKEN)
+    fake.install(outbound_http)
+    return fake
+
+
+@pytest.fixture
+def fake_web(outbound_http: respx.MockRouter, fake_telegram: FakeTelegram) -> FakeWeb:
+    """The open web, behind the Telegram fake (whose route must match first)."""
+    fake = FakeWeb()
+    fake.install(outbound_http)
+    return fake
+
+
+@pytest.fixture
+async def app(
+    settings: Settings, fake_telegram: FakeTelegram, fake_web: FakeWeb
+) -> AsyncIterator[FastAPI]:
     application = create_app(settings)
     async with application.router.lifespan_context(application):
         yield application

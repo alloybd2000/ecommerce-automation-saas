@@ -76,12 +76,15 @@ class TelegramClient:
         entities: list[dict[str, Any]] | None = None,
         *,
         reply_markup: dict[str, Any] | None = None,
+        link_preview: bool = True,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": text}
         if entities:
             payload["entities"] = entities
         if reply_markup:
             payload["reply_markup"] = reply_markup
+        if not link_preview:
+            payload["link_preview_options"] = {"is_disabled": True}
         return await self._call("sendMessage", payload)
 
     async def edit_message_text(self, chat_id: int, message_id: int, text: str) -> dict[str, Any]:

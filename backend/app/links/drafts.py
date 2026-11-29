@@ -1,0 +1,70 @@
+"""A draft's links: processed once, before its preview, and stored with it."""
+
+import logging
+import uuid
+from collections.abc import Sequence
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.drafts import DraftStatus
+from app.links import pipeline
+from app.links.expander import LinkExpander
+from app.links.merchants import MerchantAdapter
+from app.links.pipeline import LinkResult
+from app.log import log_context
+from app.models import Draft, LinkResultRow
+from app.telegram.updates import ForwardedContent
+
+logger = logging.getLogger(__name__)
+
+
+async def process_links(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    draft_id: uuid.UUID,
+    *,
+    adapters: Sequence[MerchantAdapter],
+    expander: LinkExpander,
+) -> None:
+    """Process the links of a draft waiting for its preview, unless that is done already.
+    Expanding links takes network calls, so no row lock is held meanwhile."""
+    async with sessionmaker() as db:
+        draft = await db.get(Draft, draft_id)
+        if draft is None or draft.status != DraftStatus.CONVERTING:
+            return
+        if draft.processed_content is not None:
+            return
+        forwarded = ForwardedContent.from_json(draft.forwarded_content)
+    processed = await pipeline.process(forwarded, adapters=adapters, expander=expander)
+    async with sessionmaker() as db:
+        draft = await db.get(Draft, draft_id, with_for_update=True)
+        if draft is None or draft.status != DraftStatus.CONVERTING:
+            return
+        if draft.processed_content is not None:
+            # Another run of the job got there first.
+            return
+        draft.processed_content = processed.content.to_json()
+        db.add_all(
+            LinkResultRow(draft_id=draft_id, position=position, **link.to_json())
+            for position, link in enumerate(processed.links)
+        )
+        await db.commit()
+    with log_context(links=len(processed.links)):
+        logger.info("links processed")
+
+
+async def link_results(db: AsyncSession, draft_id: uuid.UUID) -> list[LinkResult]:
+    rows = await db.scalars(
+        select(LinkResultRow)
+        .where(LinkResultRow.draft_id == draft_id)
+        .order_by(LinkResultRow.position)
+    )
+    return [
+        LinkResult.from_json({field: getattr(row, field) for field in LinkResult.FIELDS})
+        for row in rows
+    ]
+
+
+def publishable_content(draft: Draft) -> ForwardedContent:
+    """The post as it will be published: processed, once its links are."""
+    return ForwardedContent.from_json(draft.processed_content or draft.forwarded_content)
