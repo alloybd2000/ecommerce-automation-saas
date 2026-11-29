@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from app.config import Settings, libpq_url, sqlalchemy_url
 from app.identity import allowlist_telegram_user, remove_from_allowlist
 from app.main import create_app
+from tests.fake_daraz import FakeDaraz
 from tests.fake_telegram import FakeTelegram
 from tests.fake_web import FakeWeb
 from tests.telegram_login import signed_login
@@ -30,6 +31,8 @@ BOT_TOKEN = "123456:TEST-TOKEN"
 WEBHOOK_SECRET = "test-webhook-secret"
 TICK_SECRET = "test-tick-secret"
 TELEGRAM_API = "https://telegram.test"
+# A random AES-256 key (base64), as CREDENTIALS_MASTER_KEY holds in production.
+CREDENTIALS_MASTER_KEY = "q7Jx0Hf0k8yQd6S2b3s5ZtV1nL9wR4eP+uC2mA8oKXg="
 OPERATOR_TELEGRAM_ID = 111_111
 STRANGER_TELEGRAM_ID = 999_999
 OTHER_OPERATOR_TELEGRAM_ID = 222_222
@@ -69,6 +72,7 @@ def settings(database_url: str) -> Settings:
         telegram_webhook_secret=WEBHOOK_SECRET,
         telegram_api_base=TELEGRAM_API,
         tick_secret=TICK_SECRET,
+        credentials_master_key=CREDENTIALS_MASTER_KEY,
         # Flush an album as soon as the job runs; tests send every part before that.
         album_quiet_seconds=0,
         jobs_run_worker=False,
@@ -92,8 +96,15 @@ def fake_telegram(outbound_http: respx.MockRouter) -> FakeTelegram:
 
 
 @pytest.fixture
-def fake_web(outbound_http: respx.MockRouter, fake_telegram: FakeTelegram) -> FakeWeb:
-    """The open web, behind the Telegram fake (whose route must match first)."""
+def fake_daraz(outbound_http: respx.MockRouter, fake_telegram: FakeTelegram) -> FakeDaraz:
+    fake = FakeDaraz()
+    fake.install(outbound_http)
+    return fake
+
+
+@pytest.fixture
+def fake_web(outbound_http: respx.MockRouter, fake_daraz: FakeDaraz) -> FakeWeb:
+    """The open web, behind the Telegram and Daraz fakes (whose routes must match first)."""
     fake = FakeWeb()
     fake.install(outbound_http)
     return fake
@@ -228,6 +239,26 @@ class Portal:
     async def remove(self, channel_id: str) -> httpx.Response:
         return await self.http.delete(
             f"/api/channels/{channel_id}", headers={"X-CSRF-Token": self.csrf_token}
+        )
+
+    async def daraz_connection(self) -> httpx.Response:
+        return await self.http.get("/api/connections/daraz")
+
+    async def connect_daraz(self, pasted: str) -> httpx.Response:
+        return await self.http.put(
+            "/api/connections/daraz",
+            json={"cookies": pasted},
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+
+    async def test_daraz(self) -> httpx.Response:
+        return await self.http.post(
+            "/api/connections/daraz/test", headers={"X-CSRF-Token": self.csrf_token}
+        )
+
+    async def disconnect_daraz(self) -> httpx.Response:
+        return await self.http.delete(
+            "/api/connections/daraz", headers={"X-CSRF-Token": self.csrf_token}
         )
 
 

@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -203,3 +204,27 @@ class Delivery(Base):
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class MerchantConnection(Base):
+    """An operator's merchant connection: their logged-in access to one merchant's
+    affiliate dashboard. No row means not connected; disconnecting deletes the row and
+    with it the secret."""
+
+    __tablename__ = "merchant_connections"
+    __table_args__ = (UniqueConstraint("user_id", "merchant"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    merchant: Mapped[str] = mapped_column(String(32))
+    # The adapter's credentials as JSON, sealed by app.vault (never stored in the clear).
+    secret: Mapped[bytes] = mapped_column(LargeBinary)
+    # app.connections.ConnectionState (active / expired)
+    status: Mapped[str] = mapped_column(String(32))
+    # When the current credentials were saved.
+    connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # When the merchant last accepted them (a link made with them).
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)

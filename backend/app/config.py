@@ -59,6 +59,12 @@ class Settings(DatabaseSettings):
     link_expansion_max_redirects: int = 10
     link_expansion_timeout_seconds: float = 10.0
 
+    # Master key of the credential vault (app/vault.py): 32 random bytes, base64. Merchant
+    # connection secrets are encrypted with it; without it they cannot be saved or used.
+    credentials_master_key: str = ""
+    # Calls to merchants' affiliate dashboards (link generator, session check).
+    merchant_timeout_seconds: float = 10.0
+
     # Shared secret the external cron sends to POST /tick (ADR-0002). Empty refuses all.
     tick_secret: str = ""
 

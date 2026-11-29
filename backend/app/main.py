@@ -12,18 +12,23 @@ from app.db import create_engine, create_sessionmaker
 from app.health import router as health_router
 from app.jobs import Jobs
 from app.links.expander import LinkExpander
+from app.links.merchants import merchant_http_client
 from app.portal.api import router as portal_router
 from app.portal.channels import router as channels_router
+from app.portal.connections import router as connections_router
 from app.telegram.client import TelegramClient
 from app.telegram.rate_limit import Limits, SendRateLimiter
 from app.telegram.webhook import router as telegram_router
 from app.tick import router as tick_router
+from app.vault import Vault
 
 logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
+    # Built first: a malformed master key stops the service at start.
+    vault = Vault(settings.credentials_master_key)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -41,12 +46,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             max_redirects=settings.link_expansion_max_redirects,
             timeout_seconds=settings.link_expansion_timeout_seconds,
         )
+        # Calls to merchants with an operator's credentials: a client of their own.
+        merchant_http = merchant_http_client(settings.merchant_timeout_seconds)
         dependencies = {
             "sessionmaker": sessionmaker,
             "telegram": telegram,
             "settings": settings,
             "rate_limiter": rate_limiter,
             "link_expander": link_expander,
+            "vault": vault,
+            "merchant_http": merchant_http,
         }
         jobs = Jobs(settings, dependencies)
         # Jobs that queue further jobs reach the queue through their context too.
@@ -56,6 +65,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.sessionmaker = sessionmaker
         app.state.jobs = jobs
         app.state.telegram = telegram
+        app.state.merchant_http = merchant_http
         try:
             await publishing.resume_interrupted(sessionmaker, jobs)
         except Exception:
@@ -69,13 +79,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await jobs.close()
             await http.aclose()
             await web_http.aclose()
+            await merchant_http.aclose()
             await engine.dispose()
 
     app = FastAPI(title="Affiliate Post Automation", lifespan=lifespan)
     app.state.settings = settings
+    app.state.vault = vault
     app.include_router(health_router)
     app.include_router(telegram_router)
     app.include_router(portal_router)
     app.include_router(channels_router)
+    app.include_router(connections_router)
     app.include_router(tick_router)
     return app

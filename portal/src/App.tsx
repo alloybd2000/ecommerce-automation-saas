@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api, type Me, type TelegramLoginData } from "./api";
 import { Channels } from "./Channels";
+import { DarazConnection } from "./DarazConnection";
 import { TelegramLoginButton } from "./TelegramLoginButton";
 
 type State =
@@ -96,6 +97,8 @@ export function App() {
             >
               Log out
             </button>
+            <hr className="border-slate-200" />
+            <DarazConnection csrfToken={state.me.csrf_token} />
             <hr className="border-slate-200" />
             <Channels csrfToken={state.me.csrf_token} />
           </div>

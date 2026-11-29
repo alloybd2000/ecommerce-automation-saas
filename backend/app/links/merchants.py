@@ -3,7 +3,10 @@
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Protocol
+
+import httpx
 
 
 @dataclass(frozen=True)
@@ -29,9 +32,31 @@ class CredentialForm:
     instructions: str
 
 
-# A merchant connection's stored credentials, in the shape its credential form takes
-# (tickets 08–10 give them a type of their own).
+# A merchant connection's credentials as its adapter reads them from what the operator
+# pasted (JSON-serialisable; the vault stores them encrypted).
 Credentials = Mapping[str, Any]
+
+
+class CredentialsRefused(Exception):
+    """What the operator pasted is not this merchant's credentials; `reason` says why,
+    for the operator."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ConnectionExpired(Exception):
+    """The merchant asked to log in again: the merchant connection no longer works."""
+
+
+class GenerationFailed(Exception):
+    """The merchant did not make an affiliate link; `reason` says why, for the operator.
+    The connection may still work (the merchant having trouble, say)."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class MerchantAdapter(Protocol):
@@ -42,6 +67,8 @@ class MerchantAdapter(Protocol):
     # As the operator sees it ("Daraz").
     name: str
     credential_form: CredentialForm
+    # A product of this merchant's that Test connection converts.
+    test_product: Product
 
     def matches(self, url: str) -> bool:
         """The link belongs to this merchant (a product page or not)."""
@@ -55,8 +82,14 @@ class MerchantAdapter(Protocol):
         """The product the link points to; None for this merchant's other pages."""
         ...
 
+    def credentials_from(self, pasted: str) -> Credentials:
+        """The credentials in what the operator pasted into the credential form. Raises
+        CredentialsRefused."""
+        ...
+
     async def generate(self, product: Product, credentials: Credentials) -> str:
-        """The operator's affiliate link for the product."""
+        """The operator's affiliate link for the product. Raises ConnectionExpired or
+        GenerationFailed."""
         ...
 
     async def check_session(self, credentials: Credentials) -> ConnectionStatus:
@@ -64,10 +97,27 @@ class MerchantAdapter(Protocol):
         ...
 
 
-def enabled_adapters() -> Sequence[MerchantAdapter]:
+def enabled_adapters(http: httpx.AsyncClient | None = None) -> Sequence[MerchantAdapter]:
     """The merchants whose links are converted, in the order links are matched against
     them. Daraz is the only one, and always enabled, until publishing settings (ticket 11)
-    let the operator choose."""
+    let the operator choose. `http` is for calls to the merchants (generate,
+    check_session); recognising links needs none."""
     from app.links.daraz import DarazAdapter
 
-    return (DarazAdapter(),)
+    return (DarazAdapter(http),)
+
+
+def adapter_for(merchant: str, http: httpx.AsyncClient) -> MerchantAdapter | None:
+    """The adapter of the merchant with this ID, if it is enabled."""
+    return next((a for a in enabled_adapters(http) if a.id == merchant), None)
+
+
+def merchant_http_client(timeout_seconds: float) -> httpx.AsyncClient:
+    """The client for calls to merchants with an operator's credentials. It never keeps
+    cookies a merchant sets, so one operator's session cannot leak into another's calls;
+    adapters send each operator's cookies themselves."""
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout_seconds),
+        cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+        follow_redirects=False,
+    )

@@ -48,6 +48,7 @@ Copy `backend/.env.example` to `backend/.env` and set:
 | `TELEGRAM_BOT_USERNAME` | The bot's username, without the `@` (e.g. `my_deals_bot`) |
 | `TELEGRAM_WEBHOOK_SECRET` | Any long random string: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `NGROK_AUTHTOKEN` | From the ngrok dashboard → **Your Authtoken** |
+| `CREDENTIALS_MASTER_KEY` | Encrypts operators' Daraz cookies: `python3 -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())"`. Changing it later means operators paste their cookies again. |
 
 ### A3. Start the system
 
@@ -120,7 +121,27 @@ What the bot does with other messages:
 
 Forwarding the same post again on purpose (a **re-forward**) creates a new draft.
 
-### B3. If the bot doesn't reply
+### B3. Connect Daraz
+
+The system makes affiliate links through your Daraz affiliate dashboard, logged in as
+you. To give it that access:
+
+1. Install the **Cookie-Editor** browser extension.
+2. Log in to `adsense.daraz.com.bd`. With that tab open, click Cookie-Editor →
+   **Export** → **JSON** (this copies the cookies).
+3. In the portal, under **Daraz connection**, paste them and click **Save cookies**. The
+   status becomes **Active**.
+4. Click **Test connection**: the portal shows an affiliate link Daraz made for a test
+   product.
+
+The cookies are stored encrypted and are never shown again, not even to you. When Daraz
+logs you out, the status turns **Expired**: log in again and paste fresh cookies.
+**Disconnect & wipe** deletes them.
+
+Treat the exported cookies like your password: they let anyone holding them act as you in
+the dashboard. Paste them only into the portal.
+
+### B4. If the bot doesn't reply
 
 | Symptom | Likely cause and fix |
 |---|---|

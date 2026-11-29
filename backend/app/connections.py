@@ -1,0 +1,175 @@
+"""Merchant connections: an operator's logged-in access to a merchant's affiliate
+dashboard, which the system uses to call its link generator as them.
+
+Credentials are sealed by the vault when saved and opened only where they are used (to
+call the merchant). Nothing here returns them; callers get a ConnectionView.
+"""
+
+import json
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.links.merchants import (
+    ConnectionExpired,
+    Credentials,
+    GenerationFailed,
+    MerchantAdapter,
+)
+from app.models import MerchantConnection
+from app.vault import Vault
+
+NOT_CONNECTED_REASON = "Paste your cookies first: this merchant isn't connected."
+
+
+class ConnectionState(StrEnum):
+    ACTIVE = "active"
+    EXPIRED = "expired"
+    NOT_CONNECTED = "not_connected"
+
+
+class NotConnected(Exception):
+    """The operator has no connection to this merchant."""
+
+    reason = NOT_CONNECTED_REASON
+
+
+@dataclass(frozen=True)
+class ConnectionView:
+    """What the operator may see of a merchant connection: never its credentials."""
+
+    merchant: str
+    state: ConnectionState
+    connected_at: datetime | None = None
+    last_verified_at: datetime | None = None
+    last_error: str | None = None
+
+
+@dataclass(frozen=True)
+class VerifyResult:
+    connection: ConnectionView
+    affiliate_url: str | None
+    error: str | None
+
+
+def _context(user_id: uuid.UUID, merchant: str) -> str:
+    """What a sealed secret is bound to: whose connection to which merchant."""
+    return f"merchant_connection:{user_id}:{merchant}"
+
+
+def _view(merchant: str, row: MerchantConnection | None) -> ConnectionView:
+    if row is None:
+        return ConnectionView(merchant, ConnectionState.NOT_CONNECTED)
+    return ConnectionView(
+        merchant,
+        ConnectionState(row.status),
+        connected_at=row.connected_at,
+        last_verified_at=row.last_verified_at,
+        last_error=row.last_error,
+    )
+
+
+async def _row(db: AsyncSession, user_id: uuid.UUID, merchant: str) -> MerchantConnection | None:
+    return await db.scalar(
+        select(MerchantConnection).where(
+            MerchantConnection.user_id == user_id, MerchantConnection.merchant == merchant
+        )
+    )
+
+
+async def view(db: AsyncSession, user_id: uuid.UUID, adapter: MerchantAdapter) -> ConnectionView:
+    return _view(adapter.id, await _row(db, user_id, adapter.id))
+
+
+async def save(
+    db: AsyncSession, vault: Vault, user_id: uuid.UUID, adapter: MerchantAdapter, pasted: str
+) -> ConnectionView:
+    """Connect (or reconnect) with what the operator pasted into the credential form; it
+    replaces any earlier credentials. Raises CredentialsRefused, leaving them as they were."""
+    credentials = adapter.credentials_from(pasted)
+    secret = vault.seal(json.dumps(credentials).encode(), context=_context(user_id, adapter.id))
+    now = datetime.now(UTC)
+    fresh = {
+        "secret": secret,
+        "status": ConnectionState.ACTIVE.value,
+        "connected_at": now,
+        "last_verified_at": None,
+        "last_error": None,
+    }
+    row = await db.scalar(
+        insert(MerchantConnection)
+        .values(id=uuid.uuid4(), user_id=user_id, merchant=adapter.id, **fresh)
+        .on_conflict_do_update(
+            index_elements=[MerchantConnection.user_id, MerchantConnection.merchant],
+            set_=fresh,
+        )
+        .returning(MerchantConnection)
+    )
+    await db.commit()
+    return _view(adapter.id, row)
+
+
+async def credentials(
+    db: AsyncSession, vault: Vault, user_id: uuid.UUID, merchant: str
+) -> tuple[Credentials, datetime]:
+    """The operator's credentials for the merchant, opened for a call to it, and when they
+    were saved (which identifies them). Raises NotConnected."""
+    row = await _row(db, user_id, merchant)
+    if row is None:
+        raise NotConnected
+    opened = vault.open(row.secret, context=_context(user_id, merchant))
+    return json.loads(opened), row.connected_at
+
+
+async def verify(
+    db: AsyncSession, vault: Vault, user_id: uuid.UUID, adapter: MerchantAdapter
+) -> VerifyResult:
+    """Convert the adapter's test product with the operator's connection, and record what
+    that showed: verified, expired, or another error. Raises NotConnected."""
+    creds, connected_at = await credentials(db, vault, user_id, adapter.id)
+    # No transaction stays open during the call to the merchant.
+    await db.commit()
+    affiliate_url: str | None = None
+    error: str | None = None
+    changes: dict[str, object]
+    try:
+        affiliate_url = await adapter.generate(adapter.test_product, creds)
+        changes = {
+            "status": ConnectionState.ACTIVE.value,
+            "last_verified_at": datetime.now(UTC),
+            "last_error": None,
+        }
+    except ConnectionExpired as expired:
+        error = str(expired)
+        changes = {"status": ConnectionState.EXPIRED.value, "last_error": error}
+    except GenerationFailed as failed:
+        error = failed.reason
+        changes = {"last_error": error}
+    # Only if these credentials are still the saved ones: new cookies pasted during the
+    # call are not marked with what the old ones showed.
+    await db.execute(
+        update(MerchantConnection)
+        .where(
+            MerchantConnection.user_id == user_id,
+            MerchantConnection.merchant == adapter.id,
+            MerchantConnection.connected_at == connected_at,
+        )
+        .values(**changes)
+    )
+    await db.commit()
+    return VerifyResult(await view(db, user_id, adapter), affiliate_url, error)
+
+
+async def disconnect(db: AsyncSession, user_id: uuid.UUID, adapter: MerchantAdapter) -> None:
+    """Disconnect and wipe: the credentials are deleted, and the merchant is not connected."""
+    await db.execute(
+        delete(MerchantConnection).where(
+            MerchantConnection.user_id == user_id, MerchantConnection.merchant == adapter.id
+        )
+    )
+    await db.commit()

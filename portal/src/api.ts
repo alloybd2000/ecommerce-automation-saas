@@ -20,6 +20,25 @@ export type Channel = {
   last_checked_at: string;
 };
 
+export type ConnectionStatus = "active" | "expired" | "not_connected";
+
+/** A merchant connection: status and details only; the cookies never come back. */
+export type Connection = {
+  merchant: string;
+  name: string;
+  status: ConnectionStatus;
+  connected_at: string | null;
+  last_verified_at: string | null;
+  last_error: string | null;
+  credential_form: { label: string; instructions: string };
+};
+
+export type ConnectionTest = {
+  connection: Connection;
+  affiliate_url: string | null;
+  error: string | null;
+};
+
 export type TelegramLoginData = Record<string, string | number>;
 
 export class ApiError extends Error {
@@ -76,6 +95,29 @@ export const api = {
 
   removeChannel: (csrfToken: string, id: string) =>
     request<void>(`/api/channels/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: { "X-CSRF-Token": csrfToken },
+    }),
+
+  connection: (merchant: string) =>
+    request<Connection>(`/api/connections/${encodeURIComponent(merchant)}`),
+
+  /** `cookies`: the Cookie-Editor JSON export, as pasted. */
+  saveConnection: (csrfToken: string, merchant: string, cookies: string) =>
+    request<Connection>(`/api/connections/${encodeURIComponent(merchant)}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      body: JSON.stringify({ cookies }),
+    }),
+
+  testConnection: (csrfToken: string, merchant: string) =>
+    request<ConnectionTest>(`/api/connections/${encodeURIComponent(merchant)}/test`, {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrfToken },
+    }),
+
+  disconnect: (csrfToken: string, merchant: string) =>
+    request<void>(`/api/connections/${encodeURIComponent(merchant)}`, {
       method: "DELETE",
       headers: { "X-CSRF-Token": csrfToken },
     }),
