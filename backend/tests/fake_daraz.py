@@ -1,9 +1,9 @@
 """A fake Daraz affiliate dashboard (adsense.daraz.com.bd), installed at the outbound HTTP
-layer with respx: its link generator, and the login redirect it answers with once the
-operator's session has ended.
+layer with respx: its link generator, the logged-in request the session check makes, and
+the login redirect it answers with once the operator's session has ended.
 
-The request shape mirrors the placeholder in app/links/daraz.py. Ticket 02 has not
-captured the real link generator request yet; when it does, both change together.
+The request shapes mirror the placeholders in app/links/daraz.py. Ticket 02 has not
+captured the real requests yet; when it does, both change together.
 """
 
 import itertools
@@ -20,6 +20,7 @@ import respx
 
 DASHBOARD = "https://adsense.daraz.com.bd"
 GENERATOR_URL = f"{DASHBOARD}/api/link/generate"
+SESSION_CHECK_URL = f"{DASHBOARD}/api/user/info"
 LOGIN_URL = "https://member.daraz.com.bd/user/login"
 
 
@@ -44,6 +45,8 @@ class FakeDaraz:
     sessions: dict[str, dict[str, str]] = field(default_factory=dict)
     # Generator calls the fake answered with a link.
     calls: list[GeneratorCall] = field(default_factory=list)
+    # The cookies of every session check that reached the dashboard, answered or refused.
+    session_checks: list[dict[str, str]] = field(default_factory=list)
     # Every request that reached the dashboard, answered or refused.
     attempts: int = 0
     _fail: list[int] = field(default_factory=list)
@@ -69,7 +72,7 @@ class FakeDaraz:
             self.sessions.pop(name, None)
 
     def fail_next(self, status: int, *, times: int = 1) -> None:
-        """The next `times` generator calls fail with this status (Daraz having trouble)."""
+        """The next `times` requests fail with this status (Daraz having trouble)."""
         self._fail += [status] * times
 
     def expire_after(self, calls: int) -> None:
@@ -82,11 +85,14 @@ class FakeDaraz:
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
         self.attempts += 1
-        if self._fail:
-            return httpx.Response(self._fail.pop(0), text="<html>Service unavailable</html>")
         sent = SimpleCookie()
         sent.load(request.headers.get("Cookie", ""))
         cookies = {name: morsel.value for name, morsel in sent.items()}
+        is_session_check = request.method == "GET" and str(request.url) == SESSION_CHECK_URL
+        if is_session_check:
+            self.session_checks.append(cookies)
+        if self._fail:
+            return httpx.Response(self._fail.pop(0), text="<html>Service unavailable</html>")
         account = next(
             (
                 name
@@ -97,6 +103,8 @@ class FakeDaraz:
         )
         if account is None:
             return httpx.Response(302, headers={"Location": f"{LOGIN_URL}?redirect=adsense"})
+        if is_session_check:
+            return httpx.Response(200, json={"success": True, "data": {"memberId": account}})
         if request.method != "POST" or str(request.url) != GENERATOR_URL:
             return httpx.Response(404)
         product_url = json.loads(request.content)["url"]

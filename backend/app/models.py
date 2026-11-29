@@ -248,3 +248,25 @@ class MerchantConnection(Base):
     # When the merchant last accepted them (a link made with them).
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(Text)
+    # When the session check last found them working.
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When they were found expired (null while active).
+    expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the operator was alerted that they expired: one alert until new credentials.
+    alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ConnectionExpiry(Base):
+    """A merchant connection found expired: how long its credentials lasted, to learn
+    how long the merchant's logins last. Kept when the credentials are replaced or wiped."""
+
+    __tablename__ = "connection_expiries"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    merchant: Mapped[str] = mapped_column(String(32))
+    # When the expired credentials were saved, and when they were found expired.
+    connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

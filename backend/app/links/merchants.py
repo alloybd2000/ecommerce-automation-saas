@@ -2,7 +2,6 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import StrEnum
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Protocol
 
@@ -17,11 +16,6 @@ class Product:
     key: str
     # The product's URL with every tracking and affiliate parameter removed.
     clean_url: str
-
-
-class ConnectionStatus(StrEnum):
-    ACTIVE = "active"
-    EXPIRED = "expired"
 
 
 @dataclass(frozen=True)
@@ -48,6 +42,15 @@ class CredentialsRefused(Exception):
 
 class ConnectionExpired(Exception):
     """The merchant asked to log in again: the merchant connection no longer works."""
+
+
+class SessionCheckFailed(Exception):
+    """The session check got no clear answer (the merchant unreachable or having
+    trouble): whether the connection works is still unknown. `reason` is for the logs."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class GenerationFailed(Exception):
@@ -92,8 +95,10 @@ class MerchantAdapter(Protocol):
         GenerationFailed."""
         ...
 
-    async def check_session(self, credentials: Credentials) -> ConnectionStatus:
-        """Whether the merchant connection still works."""
+    async def check_session(self, credentials: Credentials) -> None:
+        """Check, with one cheap logged-in request, that the merchant connection still
+        works. Raises ConnectionExpired (its message tells the operator what to do) or
+        SessionCheckFailed."""
         ...
 
 
@@ -110,6 +115,11 @@ def enabled_adapters(http: httpx.AsyncClient | None = None) -> Sequence[Merchant
 def adapter_for(merchant: str, http: httpx.AsyncClient) -> MerchantAdapter | None:
     """The adapter of the merchant with this ID, if it is enabled."""
     return next((a for a in enabled_adapters(http) if a.id == merchant), None)
+
+
+def merchant_name(merchant: str) -> str:
+    """The merchant as the operator sees it ("Daraz"); its ID if it isn't enabled."""
+    return next((a.name for a in enabled_adapters() if a.id == merchant), merchant)
 
 
 def merchant_http_client(timeout_seconds: float) -> httpx.AsyncClient:

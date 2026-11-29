@@ -99,8 +99,12 @@ export function DarazConnection({ csrfToken }: { csrfToken: string }) {
             <div className="space-y-1 text-sm text-slate-600">
               <p>
                 Cookies saved {when(connection.connected_at)} · last verified{" "}
-                {when(connection.last_verified_at)}
+                {when(connection.last_verified_at)} · last checked{" "}
+                {when(connection.last_checked_at)}
               </p>
+              {connection.expired_at && (
+                <p className="text-amber-800">Found expired {when(connection.expired_at)}</p>
+              )}
               {connection.last_error && (
                 <p className="text-amber-800">Last error: {connection.last_error}</p>
               )}

@@ -6,7 +6,9 @@ call the merchant). Nothing here returns them; callers get a ConnectionView.
 """
 
 import json
+import logging
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -15,14 +17,17 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.jobs import Jobs
 from app.links.merchants import (
     ConnectionExpired,
     Credentials,
     GenerationFailed,
     MerchantAdapter,
 )
-from app.models import AffiliateLinkCache, MerchantConnection
+from app.models import AffiliateLinkCache, ConnectionExpiry, MerchantConnection, User
 from app.vault import Vault
+
+logger = logging.getLogger(__name__)
 
 NOT_CONNECTED_REASON = "Paste your cookies first: this merchant isn't connected."
 
@@ -39,6 +44,10 @@ class NotConnected(Exception):
     reason = NOT_CONNECTED_REASON
 
 
+class KnownExpired(Exception):
+    """The connection was already found expired: it needs new credentials."""
+
+
 @dataclass(frozen=True)
 class ConnectionView:
     """What the operator may see of a merchant connection: never its credentials."""
@@ -47,6 +56,8 @@ class ConnectionView:
     state: ConnectionState
     connected_at: datetime | None = None
     last_verified_at: datetime | None = None
+    last_checked_at: datetime | None = None
+    expired_at: datetime | None = None
     last_error: str | None = None
 
 
@@ -70,6 +81,8 @@ def _view(merchant: str, row: MerchantConnection | None) -> ConnectionView:
         ConnectionState(row.status),
         connected_at=row.connected_at,
         last_verified_at=row.last_verified_at,
+        last_checked_at=row.last_checked_at,
+        expired_at=row.expired_at,
         last_error=row.last_error,
     )
 
@@ -86,6 +99,21 @@ async def view(db: AsyncSession, user_id: uuid.UUID, adapter: MerchantAdapter) -
     return _view(adapter.id, await _row(db, user_id, adapter.id))
 
 
+async def of_every_operator(
+    db: AsyncSession, adapters: Sequence[MerchantAdapter]
+) -> list[tuple[uuid.UUID, ConnectionView]]:
+    """Each operator's connection to each of these merchants, connected or not."""
+    users = list(await db.scalars(select(User.id).order_by(User.created_at, User.id)))
+    rows = {
+        (row.user_id, row.merchant): row for row in await db.scalars(select(MerchantConnection))
+    }
+    return [
+        (user_id, _view(adapter.id, rows.get((user_id, adapter.id))))
+        for user_id in users
+        for adapter in adapters
+    ]
+
+
 async def save(
     db: AsyncSession, vault: Vault, user_id: uuid.UUID, adapter: MerchantAdapter, pasted: str
 ) -> ConnectionView:
@@ -99,7 +127,11 @@ async def save(
         "status": ConnectionState.ACTIVE.value,
         "connected_at": now,
         "last_verified_at": None,
+        "last_checked_at": None,
         "last_error": None,
+        # New credentials end the expiry, and with it the alert sent for it.
+        "expired_at": None,
+        "alerted_at": None,
     }
     row = await db.scalar(
         insert(MerchantConnection)
@@ -116,19 +148,27 @@ async def save(
 
 
 async def credentials(
-    db: AsyncSession, vault: Vault, user_id: uuid.UUID, merchant: str
+    db: AsyncSession,
+    vault: Vault,
+    user_id: uuid.UUID,
+    merchant: str,
+    *,
+    refuse_expired: bool = False,
 ) -> tuple[Credentials, datetime]:
     """The operator's credentials for the merchant, opened for a call to it, and when they
-    were saved (which identifies them). Raises NotConnected."""
+    were saved (which identifies them). Raises NotConnected, or with `refuse_expired`,
+    KnownExpired for credentials already found expired."""
     row = await _row(db, user_id, merchant)
     if row is None:
         raise NotConnected
+    if refuse_expired and row.status == ConnectionState.EXPIRED.value:
+        raise KnownExpired
     opened = vault.open(row.secret, context=_context(user_id, merchant))
     return json.loads(opened), row.connected_at
 
 
 async def verify(
-    db: AsyncSession, vault: Vault, user_id: uuid.UUID, adapter: MerchantAdapter
+    db: AsyncSession, vault: Vault, jobs: Jobs, user_id: uuid.UUID, adapter: MerchantAdapter
 ) -> VerifyResult:
     """Convert the adapter's test product with the operator's connection, and record what
     that showed: verified, expired, or another error. Raises NotConnected."""
@@ -142,7 +182,7 @@ async def verify(
         await record_verified(db, user_id, adapter.id, connected_at)
     except ConnectionExpired as expired:
         error = str(expired)
-        await record_expired(db, user_id, adapter.id, connected_at, error)
+        await record_expired(db, jobs, user_id, adapter.id, connected_at, error)
     except GenerationFailed as failed:
         error = failed.reason
         await _record(db, user_id, adapter.id, connected_at, last_error=error)
@@ -161,17 +201,53 @@ async def record_verified(
         status=ConnectionState.ACTIVE.value,
         last_verified_at=datetime.now(UTC),
         last_error=None,
+        # Working again ends the expiry, and with it its alert: a later one alerts again.
+        expired_at=None,
+        alerted_at=None,
     )
+
+
+async def record_checked(
+    db: AsyncSession, user_id: uuid.UUID, merchant: str, connected_at: datetime
+) -> None:
+    """The session check found the credentials saved at `connected_at` working."""
+    await _record(db, user_id, merchant, connected_at, last_checked_at=datetime.now(UTC))
 
 
 async def record_expired(
-    db: AsyncSession, user_id: uuid.UUID, merchant: str, connected_at: datetime, error: str
+    db: AsyncSession,
+    jobs: Jobs,
+    user_id: uuid.UUID,
+    merchant: str,
+    connected_at: datetime,
+    error: str,
 ) -> None:
     """The merchant asked to log in again when given the credentials saved at
-    `connected_at`."""
-    await _record(
-        db, user_id, merchant, connected_at, status=ConnectionState.EXPIRED.value, last_error=error
+    `connected_at`. The first to find it marks the connection expired, records when, and
+    queues the operator's alert; finding it again changes nothing."""
+    now = datetime.now(UTC)
+    expired = await db.scalar(
+        update(MerchantConnection)
+        .where(
+            MerchantConnection.user_id == user_id,
+            MerchantConnection.merchant == merchant,
+            MerchantConnection.connected_at == connected_at,
+            MerchantConnection.status == ConnectionState.ACTIVE.value,
+        )
+        .values(status=ConnectionState.EXPIRED.value, expired_at=now, last_error=error)
+        .returning(MerchantConnection.id)
     )
+    if expired is not None:
+        db.add(
+            ConnectionExpiry(
+                user_id=user_id, merchant=merchant, connected_at=connected_at, expired_at=now
+            )
+        )
+    await db.commit()
+    if expired is not None:
+        logger.info("merchant connection expired")
+        # Should queueing fail, /tick queues the alert later (expiry.queue_due).
+        await jobs.defer_expiry_alert(expired)
 
 
 async def _record(

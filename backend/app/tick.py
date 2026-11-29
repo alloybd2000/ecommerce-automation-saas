@@ -2,11 +2,13 @@
 the free host sleeps when idle (ADR-0002)."""
 
 import hmac
+from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
-from app import publishing
+from app import expiry, publishing
+from app.config import Settings
 
 router = APIRouter()
 
@@ -15,8 +17,15 @@ router = APIRouter()
 async def tick(
     request: Request, secret: Annotated[str | None, Header(alias="X-Tick-Secret")] = None
 ) -> dict[str, Any]:
-    expected: str = request.app.state.settings.tick_secret
+    settings: Settings = request.app.state.settings
+    expected = settings.tick_secret
     if not expected or secret is None or not hmac.compare_digest(secret, expected):
         raise HTTPException(status_code=401, detail="Invalid tick secret")
-    await publishing.resume_interrupted(request.app.state.sessionmaker, request.app.state.jobs)
+    sessionmaker, jobs = request.app.state.sessionmaker, request.app.state.jobs
+    await publishing.resume_interrupted(sessionmaker, jobs)
+    await expiry.queue_due(
+        sessionmaker,
+        jobs,
+        check_due_after=timedelta(seconds=settings.connection_check_due_after_seconds),
+    )
     return {"ok": True}

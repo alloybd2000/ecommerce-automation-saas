@@ -75,10 +75,12 @@ async def save_connection(
 
 @router.post("/{merchant}/test")
 async def test_connection(
-    db: Db, vault: VaultDep, session: CsrfProtectedSession, adapter: Adapter
+    request: Request, db: Db, vault: VaultDep, session: CsrfProtectedSession, adapter: Adapter
 ) -> dict[str, Any]:
     try:
-        result = await connections.verify(db, vault, session.user_id, adapter)
+        result = await connections.verify(
+            db, vault, request.app.state.jobs, session.user_id, adapter
+        )
     except connections.NotConnected as error:
         raise HTTPException(status_code=409, detail=error.reason) from error
     except VaultLocked as locked:
@@ -117,6 +119,8 @@ def _connection_json(adapter: MerchantAdapter, view: ConnectionView) -> dict[str
         "status": view.state.value,
         "connected_at": when(view.connected_at),
         "last_verified_at": when(view.last_verified_at),
+        "last_checked_at": when(view.last_checked_at),
+        "expired_at": when(view.expired_at),
         "last_error": view.last_error,
         "credential_form": {
             "label": adapter.credential_form.label,

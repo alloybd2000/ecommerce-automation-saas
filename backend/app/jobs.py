@@ -68,7 +68,7 @@ class Jobs:
         )
         self._app = procrastinate.App(connector=procrastinate.PsycopgConnector())
         self._app.add_tasks_from(tasks, namespace="")
-        # Every job here talks to Telegram, so they share one retry policy. Procrastinate
+        # Nearly every job here talks to Telegram, so they share one retry policy. Procrastinate
         # task objects are shared between App instances; each Jobs reapplies its policy.
         delay = settings.jobs_retry_base_delay_seconds
         retry = TransientErrorRetry(base_delay_seconds=delay)
@@ -138,6 +138,21 @@ class Jobs:
         await self._app.configure_task("edit_message").defer_async(
             chat_id=chat_id, message_id=message_id, text=text
         )
+
+    async def defer_check_connection(self, connection_id: uuid.UUID) -> None:
+        """Check a merchant connection's session (one waiting check per connection)."""
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "check_connection", queueing_lock=f"check_connection:{connection_id}"
+            ).defer_async(connection_id=str(connection_id))
+
+    async def defer_expiry_alert(self, connection_id: uuid.UUID) -> None:
+        """Alert the operator that their merchant connection expired (one waiting alert
+        per connection; the job itself sends at most one per expiry)."""
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "expiry_alert", queueing_lock=f"expiry_alert:{connection_id}"
+            ).defer_async(connection_id=str(connection_id))
 
     async def _supervise_worker(self) -> None:
         """Keep the worker running, restarting it with backoff if it crashes

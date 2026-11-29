@@ -9,11 +9,11 @@ import httpx
 from app.links import cookies
 from app.links.merchants import (
     ConnectionExpired,
-    ConnectionStatus,
     CredentialForm,
     Credentials,
     GenerationFailed,
     Product,
+    SessionCheckFailed,
 )
 
 _SITE_HOSTS = frozenset({"daraz.com.bd", "www.daraz.com.bd"})
@@ -30,13 +30,20 @@ _SITE = "daraz.com.bd"
 # stand-in in the usual shape; replace _GENERATOR_URL, _generator_request and
 # _affiliate_link_from with the captured request, and tests/fake_daraz.py with it.
 _GENERATOR_URL = f"https://{DASHBOARD_HOST}/api/link/generate"
+# PLACEHOLDER as well: the cheap logged-in request ticket 02 is to identify for the session
+# check. Any dashboard page that needs the session will do: it answers with a login
+# redirect (or 401/403) once the session has ended, as the generator does.
+_SESSION_CHECK_URL = f"https://{DASHBOARD_HOST}/api/user/info"
 
 # A Daraz product Test connection converts. PLACEHOLDER until ticket 02's real samples.
 _TEST_PRODUCT = Product(
     key="daraz:350436789", clean_url="https://www.daraz.com.bd/products/i350436789.html"
 )
 
-EXPIRED = "Daraz asked to log in again. Log in to adsense.daraz.com.bd and paste fresh cookies."
+EXPIRED = (
+    "Daraz asked to log in again. Log in to adsense.daraz.com.bd, then paste fresh cookies in "
+    "the portal."
+)
 
 # The last path segment of a product page: "<name>-i<itemId>[-s<skuId>].html", where the
 # name may be empty.
@@ -90,17 +97,11 @@ class DarazAdapter:
     async def generate(self, product: Product, credentials: Credentials) -> str:
         if self._http is None:
             raise RuntimeError("DarazAdapter needs an HTTP client to generate links")
-        session = [cookies.Cookie.from_json(c) for c in credentials["cookies"]]
         try:
             response = await self._http.post(
                 _GENERATOR_URL,
                 json={"url": product.clean_url},
-                headers={
-                    "Cookie": cookies.cookie_header(session),
-                    "Accept": "application/json",
-                    "Origin": f"https://{DASHBOARD_HOST}",
-                    "Referer": f"https://{DASHBOARD_HOST}/",
-                },
+                headers=_dashboard_headers(credentials) | {"Origin": f"https://{DASHBOARD_HOST}"},
             )
         except httpx.HTTPError as error:
             raise GenerationFailed("Daraz didn't answer. Please try again.") from error
@@ -116,8 +117,29 @@ class DarazAdapter:
             raise GenerationFailed("Daraz's answer had no affiliate link.")
         return link
 
-    async def check_session(self, credentials: Credentials) -> ConnectionStatus:
-        raise NotImplementedError("the Daraz session check comes with ticket 10")
+    async def check_session(self, credentials: Credentials) -> None:
+        if self._http is None:
+            raise RuntimeError("DarazAdapter needs an HTTP client to check sessions")
+        try:
+            response = await self._http.get(
+                _SESSION_CHECK_URL, headers=_dashboard_headers(credentials)
+            )
+        except httpx.HTTPError as error:
+            raise SessionCheckFailed(f"Daraz didn't answer ({type(error).__name__})") from error
+        if _asks_to_log_in(response):
+            raise ConnectionExpired(EXPIRED)
+        if not response.is_success:
+            raise SessionCheckFailed(f"Daraz answered with an error ({response.status_code})")
+
+
+def _dashboard_headers(credentials: Credentials) -> dict[str, str]:
+    """What a request to the dashboard sends as the logged-in operator."""
+    session = [cookies.Cookie.from_json(c) for c in credentials["cookies"]]
+    return {
+        "Cookie": cookies.cookie_header(session),
+        "Accept": "application/json",
+        "Referer": f"https://{DASHBOARD_HOST}/",
+    }
 
 
 def _asks_to_log_in(response: httpx.Response) -> bool:

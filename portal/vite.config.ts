@@ -19,6 +19,7 @@ export default defineConfig({
       "/api": backend,
       "/health": backend,
       "/telegram": backend,
+      "/tick": backend,
     },
   },
 });

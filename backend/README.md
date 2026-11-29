@@ -51,7 +51,7 @@ docker compose logs -f backend
 ```
 
 The portal and the API share one origin: the portal's dev server proxies `/api`,
-`/health` and `/telegram` to the backend, so the session cookie is first-party.
+`/health`, `/telegram` and `/tick` to the backend, so the session cookie is first-party.
 
 | Task | Command |
 |---|---|

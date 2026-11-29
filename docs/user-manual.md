@@ -1,6 +1,6 @@
 # User manual: onboarding the Telegram bot
 
-This manual covers what works so far (sprint 1, tickets 01 and 03). It has two parts:
+This manual covers what works so far in sprint 1. It has two parts:
 
 - **Part A, for the system owner:** create the bot and connect it to the system.
 - **Part B, for the operator:** log in to the portal and forward posts to the bot.
@@ -16,6 +16,7 @@ When one person does both, follow Part A and then Part B.
 | Rely on the bot ignoring strangers: anyone who isn't an allowlisted operator gets no reply | Works |
 | Convert Daraz links into your affiliate links | Works in tests; live conversion waits for ticket 02 to capture Daraz's real link generator request |
 | Publish a draft to your destination channels with Publish / Reject buttons | Works |
+| Get one alert in the operator chat when your Daraz connection expires | Works in tests; the live 6-hourly check waits for ticket 02 to capture a real Daraz request for it |
 | Forward albums (several photos in one post) and posts with buttons | Works |
 
 A preview shows the post exactly as it will be published, with your affiliate links in it.
@@ -47,6 +48,7 @@ Copy `backend/.env.example` to `backend/.env` and set:
 | `TELEGRAM_BOT_USERNAME` | The bot's username, without the `@` (e.g. `my_deals_bot`) |
 | `TELEGRAM_WEBHOOK_SECRET` | Any long random string: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `NGROK_AUTHTOKEN` | From the ngrok dashboard → **Your Authtoken** |
+| `TICK_SECRET` | Any long random string, made the same way as the webhook secret. The 6-hourly check (A6) sends it. |
 | `CREDENTIALS_MASTER_KEY` | Encrypts operators' Daraz cookies: `python3 -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())"`. Changing it later means operators paste their cookies again. |
 
 ### A3. Start the system
@@ -81,6 +83,26 @@ docker compose exec backend python -m app.cli allowlist --telegram-id <their ID>
 
 Allowlisting doesn't create the operator account yet: their first portal login does
 (Part B). Until then, the bot ignores them too.
+
+### A6. Schedule the 6-hourly Daraz check
+
+Every 6 hours the system checks each operator's Daraz connection, so an expired one is
+noticed before a forward needs it. A free [cron-job.org](https://cron-job.org/) job
+starts the check by calling the system's `/tick` address.
+
+1. Sign up at cron-job.org and click **Create cronjob**.
+2. **URL:** `<public address>/tick`.
+3. **Execution schedule:** every 6 hours (for example, custom: minute `0`, hours
+   `0,6,12,18`).
+4. Under **Advanced**:
+   - **Request method:** `POST`.
+   - **Headers:** add `X-Tick-Secret` with the `TICK_SECRET` value from `backend/.env`.
+     While the system runs on ngrok, also add `ngrok-skip-browser-warning` with the
+     value `1`.
+5. Save, then click **Test run**. The response should be `200` with `{"ok":true}`. A
+   `401` means the header doesn't match `TICK_SECRET`.
+
+Treat the job like the settings file: the header holds a secret.
 
 ---
 
@@ -136,9 +158,16 @@ you. To give it that access:
 4. Click **Test connection**: the portal shows an affiliate link Daraz made for a test
    product.
 
-The cookies are stored encrypted and are never shown again, not even to you. When Daraz
-logs you out, the status turns **Expired**: log in again and paste fresh cookies.
+The cookies are stored encrypted and are never shown again, not even to you.
 **Disconnect & wipe** deletes them.
+
+When Daraz logs you out, the status turns **Expired** and the bot sends you **one alert**
+in the operator chat: "⚠ Your Daraz connection has expired…". The system finds this out
+through its 6-hourly check, or as soon as a forward or **Test connection** runs into it.
+Until you paste fresh cookies, Daraz links fail with "connection expired" without asking
+Daraz, and no further alerts come. Log in to `adsense.daraz.com.bd` again and paste fresh
+cookies (steps 2–3): the status becomes **Active**, and a later expiry alerts you again.
+The portal shows when the connection was last checked and when it was found expired.
 
 Treat the exported cookies like your password: they let anyone holding them act as you in
 the dashboard. Paste them only into the portal.
@@ -167,6 +196,7 @@ post with many new products takes a few seconds longer.
 | The portal says "This Telegram account isn't allowed to use the portal yet" | Ask the system owner to allowlist you (A5). |
 | The login button says "Bot domain invalid" | The login domain isn't registered, or doesn't match the address you opened. The system owner does A4. |
 | The portal says "The Telegram login couldn't be verified" | Try again. Each login can only be used once and must be completed within an hour. |
+| Every Daraz link fails with "connection expired" | Your Daraz connection expired. Paste fresh cookies (B3), then press **Retry**. |
 
 ---
 
@@ -193,7 +223,12 @@ or a log:
 `docker compose restart` keeps the old settings.
 
 **If the public address changes** (it stays the same on most ngrok accounts): run A3
-again to register the webhook, then A4 with the new domain.
+again to register the webhook, then A4 with the new domain, and change the cron-job.org
+job's URL (A6).
+
+**Checking on the system:** open `<public address>/health`. It shows whether the database
+is reachable and each operator's Daraz connection status (`active`, `expired` or
+`not_connected`), with when it was last checked and found expired.
 
 **Stopping the system:** `docker compose --profile tunnel down`. The database is kept.
 Adding `-v` wipes it, after which every operator must be allowlisted again (A5) and log

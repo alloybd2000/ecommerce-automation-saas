@@ -99,6 +99,7 @@ async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> 
         dependencies["vault"],
         dependencies["merchant_pacer"],
         timedelta(seconds=settings.affiliate_link_cache_seconds),
+        dependencies["jobs"],
     )
     with log_context(draft_id=draft_id):
         if not await _acknowledge(sessionmaker, telegram, uuid.UUID(draft_id)):

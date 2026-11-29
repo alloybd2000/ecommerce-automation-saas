@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import connections
 from app.drafts import DraftStatus
+from app.jobs import Jobs
 from app.links.merchants import (
     ConnectionExpired,
     Credentials,
@@ -87,6 +88,8 @@ class Converter:
     vault: Vault
     pacer: MerchantPacer
     cache_lifetime: timedelta
+    # Where the alert of a connection found expired is queued.
+    jobs: Jobs
 
     async def convert(self, draft_id: uuid.UUID, adapters: Sequence[MerchantAdapter]) -> None:
         """Convert the draft's links waiting to be converted. Each result is recorded as
@@ -206,7 +209,12 @@ class _MerchantRun:
             self._stopped = CONNECTION_EXPIRED
             async with self.converter.sessionmaker() as db:
                 await connections.record_expired(
-                    db, self.user_id, self.adapter.id, connected_at, str(expired)
+                    db,
+                    self.converter.jobs,
+                    self.user_id,
+                    self.adapter.id,
+                    connected_at,
+                    str(expired),
                 )
             logger.info("merchant connection expired during conversion")
             await self.converter.fail(link, CONNECTION_EXPIRED)
@@ -230,11 +238,14 @@ class _MerchantRun:
     async def _open_credentials(self) -> None:
         try:
             async with self.converter.sessionmaker() as db:
+                # Known to be expired: Daraz is not asked again until new credentials.
                 self._credentials = await connections.credentials(
-                    db, self.converter.vault, self.user_id, self.adapter.id
+                    db, self.converter.vault, self.user_id, self.adapter.id, refuse_expired=True
                 )
         except connections.NotConnected:
             self._stopped = _not_connected(self.adapter)
+        except connections.KnownExpired:
+            self._stopped = CONNECTION_EXPIRED
         except (VaultLocked, VaultError):
             logger.exception("merchant connection could not be opened")
             self._stopped = _unreadable(self.adapter)

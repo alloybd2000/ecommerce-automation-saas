@@ -74,6 +74,11 @@ class Settings(DatabaseSettings):
 
     # Shared secret the external cron sends to POST /tick (ADR-0002). Empty refuses all.
     tick_secret: str = ""
+    # /tick checks an active merchant connection once it has gone this long without
+    # proof that it works (saved, checked, or a link made). The cron calls /tick every
+    # 6 hours; the 15-minute margin keeps a tick that comes a little early from skipping
+    # a check until the next one.
+    connection_check_due_after_seconds: float = 6 * 60 * 60 - 15 * 60
 
     log_level: str = "INFO"
 
