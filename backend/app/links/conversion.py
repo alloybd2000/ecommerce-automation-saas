@@ -203,6 +203,7 @@ class _MerchantRun:
         credentials, connected_at = self._credentials
         try:
             async with self.converter.pacer.turn(self.user_id, self.adapter.id):
+                asked_at = datetime.now(UTC)
                 url = await self.adapter.generate(link.product, credentials)
         except ConnectionExpired as expired:
             # The rest of this merchant's links fail fast: they would be refused too.
@@ -233,7 +234,9 @@ class _MerchantRun:
             # Recorded at once, so an expiry found by a later link is what stays.
             self._verified = True
             async with self.converter.sessionmaker() as db:
-                await connections.record_verified(db, self.user_id, self.adapter.id, connected_at)
+                await connections.record_verified(
+                    db, self.user_id, self.adapter.id, connected_at, asked_at=asked_at
+                )
 
     async def _open_credentials(self) -> None:
         try:

@@ -6,3 +6,4 @@ The original brief (v2.1, §4.1, §10) planned Docker Compose on a VPS with Redi
 
 - When the service is asleep, the first forwarded post can take 30–60 s to appear while it starts. Telegram retries the webhook, so the post is not lost.
 - After the first sprint we move to a paid Render plan. `/tick` then switches to a Render Cron Job (or stays as it is), and the service no longer sleeps. The Postgres-only design stays. Redis comes back only if load shows it is needed.
+- **Sprint 1 (2026-11-29):** the cron calls `/tick` every 6 hours, not every minute. Scheduled posts, which need the one-minute tick, are out of scope for sprint 1 (spec, "Out of Scope"), and the 6-hourly merchant session checks need nothing faster. Move the cron to every minute when scheduled posts arrive; session checks then still run only when due (`CONNECTION_CHECK_DUE_AFTER_SECONDS`).

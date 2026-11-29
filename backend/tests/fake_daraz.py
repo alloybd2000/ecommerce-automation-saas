@@ -10,7 +10,7 @@ import itertools
 import json
 import time
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from http.cookies import SimpleCookie
 from typing import Any
@@ -51,6 +51,7 @@ class FakeDaraz:
     attempts: int = 0
     _fail: list[int] = field(default_factory=list)
     _expire_after: int | None = None
+    _while_making_next_link: Callable[[], Awaitable[None]] | None = None
     _codes: defaultdict[str, Iterator[int]] = field(
         default_factory=lambda: defaultdict(lambda: itertools.count(1))
     )
@@ -79,11 +80,16 @@ class FakeDaraz:
         """Every session expires once the generator has made `calls` links."""
         self._expire_after = calls
 
+    def while_making_next_link(self, action: Callable[[], Awaitable[None]]) -> None:
+        """Run `action` while the generator is making its next link, before it answers:
+        something the app does at the same moment as that call."""
+        self._while_making_next_link = action
+
     def made_for(self, account: str, product_url: str) -> str:
         """The affiliate link the generator made for `account`'s product."""
         return self.links[(account, product_url)]
 
-    def _handle(self, request: httpx.Request) -> httpx.Response:
+    async def _handle(self, request: httpx.Request) -> httpx.Response:
         self.attempts += 1
         sent = SimpleCookie()
         sent.load(request.headers.get("Cookie", ""))
@@ -108,6 +114,9 @@ class FakeDaraz:
         if request.method != "POST" or str(request.url) != GENERATOR_URL:
             return httpx.Response(404)
         product_url = json.loads(request.content)["url"]
+        if (action := self._while_making_next_link) is not None:
+            self._while_making_next_link = None
+            await action()
         self.calls.append(GeneratorCall(product_url, cookies, account))
         link = self.links.setdefault(
             (account, product_url),

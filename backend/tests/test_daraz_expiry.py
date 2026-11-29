@@ -83,7 +83,7 @@ async def test_tick_without_the_secret_checks_nothing(
 
 
 @CHECK_AT_EVERY_TICK
-async def test_a_working_session_is_checked_and_stays_active_without_an_alert(
+async def test_a_working_connection_is_checked_and_stays_active_without_an_alert(
     client: httpx.AsyncClient,
     run_jobs: RunJobs,
     log_in: LogIn,
@@ -104,7 +104,7 @@ async def test_a_working_session_is_checked_and_stays_active_without_an_alert(
     assert alerts(fake_telegram) == []
 
 
-async def test_a_session_is_checked_only_once_6_hours_have_passed(
+async def test_a_connection_is_checked_only_once_6_hours_have_passed(
     client: httpx.AsyncClient, run_jobs: RunJobs, log_in: LogIn, fake_daraz: FakeDaraz
 ) -> None:
     await connect(await log_in(OPERATOR_TELEGRAM_ID), fake_daraz, SESSION)
@@ -115,7 +115,7 @@ async def test_a_session_is_checked_only_once_6_hours_have_passed(
 
 
 @CHECK_AT_EVERY_TICK
-async def test_an_expired_session_is_marked_expired_and_alerted_once_across_two_ticks(
+async def test_an_expired_connection_is_marked_expired_and_alerted_once_across_two_ticks(
     client: httpx.AsyncClient,
     run_jobs: RunJobs,
     log_in: LogIn,
@@ -165,7 +165,7 @@ async def test_new_cookies_reset_the_alert_so_a_second_expiry_alerts_again(
 
 
 @CHECK_AT_EVERY_TICK
-async def test_only_the_operator_whose_session_expired_is_alerted(
+async def test_only_the_operator_whose_connection_expired_is_alerted(
     client: httpx.AsyncClient,
     run_jobs: RunJobs,
     log_in: LogIn,
@@ -239,7 +239,7 @@ async def test_expiry_during_conversion_fails_links_fast_alerts_once_and_retry_w
     assert len(alerts(fake_telegram)) == 1
 
 
-async def test_test_connection_finding_the_session_expired_alerts_once(
+async def test_test_connection_finding_the_connection_expired_alerts_once(
     log_in: LogIn, fake_telegram: FakeTelegram, fake_daraz: FakeDaraz, run_jobs: RunJobs
 ) -> None:
     operator = await log_in(OPERATOR_TELEGRAM_ID)
@@ -318,3 +318,60 @@ async def test_a_connection_working_again_after_an_expiry_alerts_on_its_next_exp
 
     assert tested["connection"]["status"] == "active"
     assert len(alerts(fake_telegram)) == 2
+
+
+async def test_a_link_made_while_the_connection_is_found_expired_does_not_undo_the_expiry(
+    send_update: Webhook,
+    run_jobs: RunJobs,
+    log_in: LogIn,
+    fake_telegram: FakeTelegram,
+    fake_daraz: FakeDaraz,
+) -> None:
+    operator = await operator_with_channels(log_in, fake_telegram)
+    await connect(operator, fake_daraz, SESSION)
+
+    async def expire_and_test() -> None:
+        # The session ends while the draft's link is being made, and Test connection
+        # finds that before the draft records its link.
+        fake_daraz.end_session()
+        await operator.test_daraz()
+
+    fake_daraz.while_making_next_link(expire_and_test)
+    await forward_and_review(
+        send_update,
+        run_jobs,
+        fake_telegram,
+        forwarded_post(
+            operator.telegram_user_id,
+            text=f"Fan {FAN}",
+            entities=[entity("url", f"Fan {FAN}", FAN)],
+        ),
+    )
+    await run_jobs()
+
+    assert (await operator.daraz_connection()).json()["status"] == "expired"
+    assert len(alerts(fake_telegram)) == 1
+
+
+@CHECK_AT_EVERY_TICK
+async def test_the_alert_says_what_to_do_even_after_a_later_error(
+    client: httpx.AsyncClient,
+    run_jobs: RunJobs,
+    log_in: LogIn,
+    fake_telegram: FakeTelegram,
+    fake_daraz: FakeDaraz,
+) -> None:
+    operator = await log_in(OPERATOR_TELEGRAM_ID)
+    await connect(operator, fake_daraz, SESSION)
+    fake_daraz.end_session()
+    for _ in range(MAX_RETRIES + 1):
+        fake_telegram.drop_next_connection("sendMessage")
+    await tick(client, run_jobs)
+    # Before the alert gets through, Test connection meets Daraz having trouble.
+    fake_daraz.fail_next(503)
+    await operator.test_daraz()
+
+    await tick(client, run_jobs)
+
+    [alert] = alerts(fake_telegram)
+    assert "paste fresh cookies in the portal" in alert

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import ColumnElement, delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -177,27 +177,43 @@ async def verify(
     await db.commit()
     affiliate_url: str | None = None
     error: str | None = None
+    asked_at = datetime.now(UTC)
     try:
         affiliate_url = await adapter.generate(adapter.test_product, creds)
-        await record_verified(db, user_id, adapter.id, connected_at)
+        await record_verified(db, user_id, adapter.id, connected_at, asked_at=asked_at)
     except ConnectionExpired as expired:
         error = str(expired)
         await record_expired(db, jobs, user_id, adapter.id, connected_at, error)
     except GenerationFailed as failed:
         error = failed.reason
-        await _record(db, user_id, adapter.id, connected_at, last_error=error)
+        # An expired connection keeps the reason it expired: what the alert and the
+        # portal tell the operator to do.
+        await _record(db, user_id, adapter.id, connected_at, _is_active(), last_error=error)
     return VerifyResult(await view(db, user_id, adapter), affiliate_url, error)
 
 
 async def record_verified(
-    db: AsyncSession, user_id: uuid.UUID, merchant: str, connected_at: datetime
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    merchant: str,
+    connected_at: datetime,
+    *,
+    asked_at: datetime,
 ) -> None:
-    """The merchant made a link with the credentials saved at `connected_at`."""
+    """The merchant made a link with the credentials saved at `connected_at`, asked at
+    `asked_at`. A connection found expired after that was asked stays expired: the link
+    was made before the expiry, and says nothing about the connection now."""
     await _record(
         db,
         user_id,
         merchant,
         connected_at,
+        or_(
+            _is_active(),
+            # Expired before this migration's columns existed: when is not known.
+            MerchantConnection.expired_at.is_(None),
+            MerchantConnection.expired_at < asked_at,
+        ),
         status=ConnectionState.ACTIVE.value,
         last_verified_at=datetime.now(UTC),
         last_error=None,
@@ -210,8 +226,11 @@ async def record_verified(
 async def record_checked(
     db: AsyncSession, user_id: uuid.UUID, merchant: str, connected_at: datetime
 ) -> None:
-    """The session check found the credentials saved at `connected_at` working."""
-    await _record(db, user_id, merchant, connected_at, last_checked_at=datetime.now(UTC))
+    """The session check found the credentials saved at `connected_at` working (unless
+    they were found expired meanwhile)."""
+    await _record(
+        db, user_id, merchant, connected_at, _is_active(), last_checked_at=datetime.now(UTC)
+    )
 
 
 async def record_expired(
@@ -246,8 +265,15 @@ async def record_expired(
     await db.commit()
     if expired is not None:
         logger.info("merchant connection expired")
-        # Should queueing fail, /tick queues the alert later (expiry.queue_due).
-        await jobs.defer_expiry_alert(expired)
+        try:
+            await jobs.defer_expiry_alert(expired)
+        except Exception:
+            # Not the caller's failure: /tick queues the alert later (expiry.queue_due).
+            logger.exception("expiry alert not queued; the next tick queues it")
+
+
+def _is_active() -> ColumnElement[bool]:
+    return MerchantConnection.status == ConnectionState.ACTIVE.value
 
 
 async def _record(
@@ -255,17 +281,19 @@ async def _record(
     user_id: uuid.UUID,
     merchant: str,
     connected_at: datetime,
+    *conditions: ColumnElement[bool],
     **changes: object,
 ) -> None:
     """Record what a call to the merchant showed, and commit. Only if those credentials
-    are still the saved ones: new cookies pasted during the call are not marked with what
-    the old ones showed."""
+    are still the saved ones (new cookies pasted during the call are not marked with what
+    the old ones showed), and the connection meets `conditions`."""
     await db.execute(
         update(MerchantConnection)
         .where(
             MerchantConnection.user_id == user_id,
             MerchantConnection.merchant == merchant,
             MerchantConnection.connected_at == connected_at,
+            *conditions,
         )
         .values(**changes)
     )
