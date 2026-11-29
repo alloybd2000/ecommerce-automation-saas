@@ -10,7 +10,7 @@ When one person does both, follow Part A and then Part B.
 ## What works today
 
 | You can… | Status |
-|---|---|
+| --- | --- |
 | Log in to the portal with your Telegram account, see your name, and log out | Works |
 | Forward a post to the bot and get a **draft preview** back in the operator chat (text, formatting, links and a photo, video, animation, document or audio) | Works |
 | Rely on the bot ignoring strangers: anyone who isn't an allowlisted operator gets no reply | Works |
@@ -42,7 +42,7 @@ into chats, tickets or commits. The system never writes it to its logs.
 Copy `backend/.env.example` to `backend/.env` and set:
 
 | Setting | Value |
-|---|---|
+| --- | --- |
 | `TELEGRAM_BOT_TOKEN` | The token from A1 |
 | `TELEGRAM_BOT_USERNAME` | The bot's username, without the `@` (e.g. `my_deals_bot`) |
 | `TELEGRAM_WEBHOOK_SECRET` | Any long random string: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` |
@@ -58,7 +58,7 @@ docker compose logs telegram-webhook | tail -1
 
 The second command should print `Webhook set to https://<something>.ngrok-free.dev/telegram/webhook`.
 That `https://…` address is the system's **public address**; the steps below call it
-`<public address>`. You can also see it at http://localhost:4040.
+`<public address>`. You can also see it at <http://localhost:4040>.
 
 ### A4. Register the login domain
 
@@ -92,7 +92,7 @@ Allowlisting doesn't create the operator account yet: their first portal login d
    about to visit…" page; click **Visit Site**.
 2. Click **Log in with Telegram** and confirm in the Telegram popup or app. Allow the bot
    to message you when asked: it sends your previews and alerts that way.
-3. The portal shows **Logged in as <your name>**.
+3. The portal shows **Logged in as \<your name\>**.
 
 Your session lasts 30 days, and closing the browser doesn't end it. Click **Log out**
 to end it, for example on a shared computer.
@@ -115,7 +115,7 @@ ignores your messages.
 What the bot does with other messages:
 
 | You send | The bot |
-|---|---|
+| --- | --- |
 | A forwarded text post, or one with a photo, video, animation, document or audio | Sends the draft preview back |
 | A typed message or a command (not a forward) | Ignores it |
 | A forwarded sticker, voice note, video note or poll | Ignores it (not supported yet) |
@@ -148,7 +148,7 @@ the dashboard. Paste them only into the portal.
 The review summary lists the post's Daraz links and says how converting them went:
 
 | The summary says | Buttons | What happens |
-|---|---|---|
+| --- | --- | --- |
 | `Daraz ×2 ✓` | **Publish now**, **Reject** | Every Daraz link is your affiliate link. |
 | `⚠ 1 of 2 links failed: <reason>` | **Retry**, **Publish anyway**, **Reject** | Failed links show their clean URL (tracking and other affiliates' codes removed), which earns nothing. **Retry** converts only the failed links again, after you've fixed the cause (for example pasted fresh cookies, B3); the preview and summary update in place. **Publish anyway** publishes them with the clean URL. |
 | `ℹ No Daraz links found — publishing earns nothing` | **Publish now**, **Reject** | The post is published as it is. |
@@ -160,7 +160,7 @@ post with many new products takes a few seconds longer.
 ### B5. If the bot doesn't reply
 
 | Symptom | Likely cause and fix |
-|---|---|
+| --- | --- |
 | No preview at all | You haven't logged in to the portal yet (B1), or you aren't allowlisted (A5). |
 | No preview, and you're logged in | The system may be stopped, or its public address may have changed. The system owner runs A3 again and checks `docker compose logs backend`. |
 | The first preview after a while is slow | The system was waking up. Telegram keeps retrying, so the forward isn't lost. |
@@ -173,14 +173,17 @@ post with many new products takes a few seconds longer.
 ## Looking after the bot (system owner)
 
 **Removing an operator:**
+
 ```sh
 docker compose exec backend python -m app.cli allowlist --telegram-id <their ID> --remove
 ```
+
 Their portal sessions stop working immediately and the bot ignores them. Their data is
 kept, so allowlisting them again restores access.
 
 **If the bot token may have leaked**, for example if it appeared in a chat, a screenshot
 or a log:
+
 1. In **@BotFather**: `/revoke` → choose the bot. The old token stops working immediately.
 2. Put the new token in `backend/.env` as `TELEGRAM_BOT_TOKEN`.
 3. Run `docker compose --profile tunnel up -d`. This restarts the system with the new token
