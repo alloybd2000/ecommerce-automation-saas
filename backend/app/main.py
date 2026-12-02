@@ -6,7 +6,7 @@ import httpx
 from fastapi import FastAPI
 
 # Importing a module with jobs registers them; the job queue below runs them all.
-from app import albums, expiry, publishing, review  # noqa: F401
+from app import access_requests, albums, expiry, publishing, review  # noqa: F401
 from app.config import Settings
 from app.db import create_engine, create_sessionmaker
 from app.health import router as health_router

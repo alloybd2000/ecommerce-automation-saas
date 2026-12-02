@@ -74,8 +74,16 @@ A bot has one login domain at a time. When the system moves to its real hosting
 
 ### A5. Allow an operator
 
-Only allowlisted Telegram accounts can log in or use the bot. The operator can get their
-numeric Telegram ID by messaging **@userinfobot**. Then run:
+Only allowlisted Telegram accounts can log in or use the bot. A new operator asks for
+access on the portal's login page: they get their numeric Telegram ID from
+**@userinfobot**, paste it under **New here? Request access**, and the bot sends you a
+message with the ID and **Approve** / **Decline** buttons. Only your account can press
+them. For that, set `OWNER_TELEGRAM_ID` in
+`backend/.env` to your own Telegram ID (and have started a chat with the bot). Without it,
+`docker compose exec backend python -m app.cli access-requests` lists the requests.
+
+The ID is typed by whoever filled in the form, not proven, so approve only IDs you can
+match to the person. Then run:
 
 ```sh
 docker compose exec backend python -m app.cli allowlist --telegram-id <their ID>
@@ -193,7 +201,7 @@ post with many new products takes a few seconds longer.
 | No preview at all | You haven't logged in to the portal yet (B1), or you aren't allowlisted (A5). |
 | No preview, and you're logged in | The system may be stopped, or its public address may have changed. The system owner runs A3 again and checks `docker compose logs backend`. |
 | The first preview after a while is slow | The system was waking up. Telegram keeps retrying, so the forward isn't lost. |
-| The portal says "This Telegram account isn't allowed to use the portal yet" | Ask the system owner to allowlist you (A5). |
+| The portal says "This Telegram account isn't allowed to use the portal yet" | Request access on the login page, then log in again once the system owner approves it (A5). |
 | The login button says "Bot domain invalid" | The login domain isn't registered, or doesn't match the address you opened. The system owner does A4. |
 | The portal says "The Telegram login couldn't be verified" | Try again. Each login can only be used once and must be completed within an hour. |
 | Every Daraz link fails with "connection expired" | Your Daraz connection expired. Paste fresh cookies (B3), then press **Retry**. |

@@ -68,6 +68,14 @@ export const api = {
 
   me: () => request<Me>("/api/me"),
 
+  /** Ask the system owner to allowlist this Telegram ID (no login needed). */
+  requestAccess: (telegramId: number) =>
+    request<void>("/api/access-requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ telegram_id: telegramId }),
+    }),
+
   logIn: (data: TelegramLoginData) =>
     request<Me>("/api/auth/telegram", {
       method: "POST",

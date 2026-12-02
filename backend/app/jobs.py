@@ -154,6 +154,13 @@ class Jobs:
                 "expiry_alert", queueing_lock=f"expiry_alert:{connection_id}"
             ).defer_async(connection_id=str(connection_id))
 
+    async def defer_access_request_alert(self, telegram_user_id: int) -> None:
+        """Tell the system owner about an access request (one waiting alert per ID)."""
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "access_request_alert", queueing_lock=f"access_request_alert:{telegram_user_id}"
+            ).defer_async(telegram_user_id=telegram_user_id)
+
     async def _supervise_worker(self) -> None:
         """Keep the worker running, restarting it with backoff if it crashes
         (for example when the database connection drops)."""

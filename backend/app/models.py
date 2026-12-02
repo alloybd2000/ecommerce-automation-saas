@@ -56,6 +56,20 @@ class AllowlistEntry(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AccessRequest(Base):
+    """Someone asking, from the portal's login page, to be allowlisted. The Telegram ID is
+    typed in, not proven: the system owner decides. Removed once the ID is allowlisted."""
+
+    __tablename__ = "access_requests"
+
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    requested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    # When the system owner was told about it: one message per request.
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Draft(Base):
     __tablename__ = "drafts"
     __table_args__ = (

@@ -123,16 +123,23 @@ class ButtonPress:
     callback_query_id: str
     presser_id: int
     data: str
+    # The message the button is under (absent when Telegram no longer has it).
+    chat_id: int | None = None
+    message_id: int | None = None
 
 
 def button_press(update: dict[str, Any]) -> ButtonPress | None:
     query = update.get("callback_query")
     if not isinstance(query, dict) or "id" not in query or "id" not in (query.get("from") or {}):
         return None
+    message = query.get("message") or {}
+    chat = message.get("chat") or {}
     return ButtonPress(
         callback_query_id=str(query["id"]),
         presser_id=int(query["from"]["id"]),
         data=str(query.get("data") or ""),
+        chat_id=int(chat["id"]) if "id" in chat else None,
+        message_id=int(message["message_id"]) if "message_id" in message else None,
     )
 
 

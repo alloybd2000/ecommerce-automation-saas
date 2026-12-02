@@ -5,9 +5,10 @@ from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import identity
+from app import access_requests, identity
 from app.portal.sessions import Session, end_session, find_session, start_session
 
 router = APIRouter(prefix="/api")
@@ -97,6 +98,28 @@ async def log_in_with_telegram(
         **_COOKIE_ATTRIBUTES,
     )
     return _operator(new.session)
+
+
+class AccessRequestBody(BaseModel):
+    # Telegram user IDs are positive and fit in 52 bits.
+    telegram_id: int = Field(gt=0, lt=2**52)
+
+
+@router.post("/access-requests", status_code=202, dependencies=[Depends(require_json)])
+async def request_access(request: Request, db: Db, body: AccessRequestBody) -> None:
+    """Ask the system owner to allowlist a Telegram ID. The answer is the same whether
+    the ID is new, already requested or already allowlisted, so it reveals nothing."""
+    try:
+        await access_requests.request_access(
+            db,
+            request.app.state.jobs,
+            body.telegram_id,
+            max_per_hour=request.app.state.settings.access_requests_max_per_hour,
+        )
+    except access_requests.TooManyRequests:
+        raise HTTPException(
+            status_code=429, detail="Too many access requests right now. Try again later."
+        ) from None
 
 
 @router.post("/auth/logout", status_code=204)

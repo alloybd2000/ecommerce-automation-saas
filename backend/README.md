@@ -24,6 +24,10 @@ docker compose logs telegram-webhook | tail -1    # expect: Webhook set to https
 Without the real bot, `docker compose up -d` starts just Postgres, the backend and the
 portal.
 
+To always start the tunnel too, put `COMPOSE_PROFILES=tunnel` in `.env`: plain
+`docker compose up -d` and `docker compose down` then include ngrok and the webhook
+registration, and `--profile tunnel` is no longer needed.
+
 | Task | Command |
 |---|---|
 | Follow logs | `docker compose logs -f backend portal` |
@@ -132,6 +136,7 @@ Postgres, and run the job worker until the queue is empty before asserting.
 
 ```sh
 python -m app.cli allowlist --telegram-id <id>        # allow a Telegram account to log in
+python -m app.cli access-requests                     # IDs that asked for access on the login page
 python -m app.cli set-webhook --url https://<service>.onrender.com/telegram/webhook
 python -m app.cli check-listen-notify                                # LISTEN/NOTIFY or polling?
 ```

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api, type Me, type TelegramLoginData } from "./api";
 import { Channels } from "./Channels";
 import { DarazConnection } from "./DarazConnection";
+import { RequestAccess } from "./RequestAccess";
 import { TelegramLoginButton } from "./TelegramLoginButton";
 
 type State =
@@ -11,7 +12,7 @@ type State =
 
 function loginError(error: unknown): string {
   if (error instanceof ApiError && error.status === 403) {
-    return "This Telegram account isn't allowed to use the portal yet.";
+    return "This Telegram account isn't allowed to use the portal yet. Request access above, then log in again once the owner approves it.";
   }
   if (error instanceof ApiError && error.status === 401) {
     return "The Telegram login couldn't be verified. Please try again.";
@@ -66,7 +67,8 @@ export function App() {
 
         {state.kind === "logged-out" && (
           <div className="mt-6 space-y-4">
-            <p className="text-slate-600">Log in with the Telegram account you use with the bot.</p>
+            <RequestAccess />
+            <p className="text-slate-600">Already approved? Log in with the Telegram account you use with the bot.</p>
             {state.error && (
               <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
                 {state.error}

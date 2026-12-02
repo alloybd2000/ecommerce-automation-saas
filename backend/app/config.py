@@ -80,6 +80,14 @@ class Settings(DatabaseSettings):
     # a check until the next one.
     connection_check_due_after_seconds: float = 6 * 60 * 60 - 15 * 60
 
+    # The system owner's Telegram user ID: the bot tells them about access requests from
+    # the portal's login page. Unset, requests are only kept (`python -m app.cli
+    # access-requests` lists them). The owner must have started a chat with the bot.
+    owner_telegram_id: int | None = None
+    # New access requests accepted per hour, across everyone: the login page is public,
+    # so this caps the messages a flood of made-up IDs could send the owner.
+    access_requests_max_per_hour: int = 20
+
     log_level: str = "INFO"
 
     @property

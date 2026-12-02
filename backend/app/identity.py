@@ -12,7 +12,7 @@ from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AllowlistEntry, LoginIdentity, UsedTelegramLogin, User
+from app.models import AccessRequest, AllowlistEntry, LoginIdentity, UsedTelegramLogin, User
 
 TELEGRAM = "telegram"
 
@@ -114,9 +114,12 @@ async def claim_login(session: AsyncSession, login: TelegramLogin) -> bool:
 
 
 async def allowlist_telegram_user(session: AsyncSession, telegram_user_id: int) -> None:
-    """Allow a Telegram account to log in. Idempotent."""
+    """Allow a Telegram account to log in. Idempotent. Answers its access request."""
     await session.execute(
         insert(AllowlistEntry).values(telegram_user_id=telegram_user_id).on_conflict_do_nothing()
+    )
+    await session.execute(
+        delete(AccessRequest).where(AccessRequest.telegram_user_id == telegram_user_id)
     )
     await session.commit()
 

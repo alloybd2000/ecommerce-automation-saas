@@ -75,6 +75,8 @@ def settings(database_url: str, request: pytest.FixtureRequest) -> Settings:
         telegram_api_base=TELEGRAM_API,
         tick_secret=TICK_SECRET,
         credentials_master_key=CREDENTIALS_MASTER_KEY,
+        # No owner unless a test names one (never the developer's own, from .env).
+        owner_telegram_id=None,
         # Flush an album as soon as the job runs; tests send every part before that.
         album_quiet_seconds=0,
         jobs_run_worker=False,
