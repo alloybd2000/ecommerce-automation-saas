@@ -2,12 +2,12 @@
 layer with respx: its link generator, the logged-in request the session check makes, and
 the login redirect it answers with once the operator's session has ended.
 
-The request shapes mirror the placeholders in app/links/daraz.py. Ticket 02 has not
-captured the real requests yet; when it does, both change together.
+The request and answer shapes are the real dashboard's, captured in ticket 02.
 """
 
 import itertools
 import json
+import re
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterator
@@ -19,8 +19,8 @@ import httpx
 import respx
 
 DASHBOARD = "https://adsense.daraz.com.bd"
-GENERATOR_URL = f"{DASHBOARD}/api/link/generate"
-SESSION_CHECK_URL = f"{DASHBOARD}/api/user/info"
+GENERATOR_URL = f"{DASHBOARD}/newOffer/link-convert-v2.json"
+SESSION_CHECK_URL = f"{DASHBOARD}/subId-templates/list.json"
 LOGIN_URL = "https://member.daraz.com.bd/user/login"
 
 
@@ -50,6 +50,7 @@ class FakeDaraz:
     # Every request that reached the dashboard, answered or refused.
     attempts: int = 0
     _fail: list[int] = field(default_factory=list)
+    _refuse: list[str] = field(default_factory=list)
     _expire_after: int | None = None
     _while_making_next_link: Callable[[], Awaitable[None]] | None = None
     _codes: defaultdict[str, Iterator[int]] = field(
@@ -75,6 +76,11 @@ class FakeDaraz:
     def fail_next(self, status: int, *, times: int = 1) -> None:
         """The next `times` requests fail with this status (Daraz having trouble)."""
         self._fail += [status] * times
+
+    def refuse_next(self, message: str) -> None:
+        """The generator's next call is refused the way Daraz refuses: HTTP 200 with
+        success false and a reason."""
+        self._refuse.append(message)
 
     def expire_after(self, calls: int) -> None:
         """Every session expires once the generator has made `calls` links."""
@@ -110,10 +116,25 @@ class FakeDaraz:
         if account is None:
             return httpx.Response(302, headers={"Location": f"{LOGIN_URL}?redirect=adsense"})
         if is_session_check:
-            return httpx.Response(200, json={"success": True, "data": {"memberId": account}})
+            return httpx.Response(
+                200,
+                json={
+                    "data": {"showSubId": True, "subIdList": []},
+                    "message": "",
+                    "resultCode": 1,
+                    "success": True,
+                },
+            )
         if request.method != "POST" or str(request.url) != GENERATOR_URL:
             return httpx.Response(404)
-        product_url = json.loads(request.content)["url"]
+        product_url = json.loads(request.content)["jumpUrl"]
+        host = httpx.URL(product_url).host
+        if host != "daraz.com.bd" and not host.endswith(".daraz.com.bd"):
+            self._refuse.insert(0, "Please ensure your inputted url link  has correct domain")
+        if self._refuse:
+            return httpx.Response(
+                200, json={"message": self._refuse.pop(0), "resultCode": -1, "success": False}
+            )
         if (action := self._while_making_next_link) is not None:
             self._while_making_next_link = None
             await action()
@@ -124,7 +145,17 @@ class FakeDaraz:
         )
         if len(self.calls) == self._expire_after:
             self.end_session()
-        return httpx.Response(200, json={"success": True, "data": {"link": link}})
+        item = re.search(r"i(\d+)(?:-s(\d+))?\.html", product_url)
+        deep_link = f"daraz://bd/pdp?itemId={item.group(1) if item else ''}&from_affiliate=1"
+        return httpx.Response(
+            200,
+            json={
+                "data": {"deepLink": deep_link, "shortLink": link},
+                "message": "",
+                "resultCode": 1,
+                "success": True,
+            },
+        )
 
 
 def cookie_editor_export(

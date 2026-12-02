@@ -25,19 +25,21 @@ DASHBOARD_HOST = "adsense.daraz.com.bd"
 # The registrable domain the dashboard's cookies may be set for.
 _SITE = "daraz.com.bd"
 
-# PLACEHOLDER: ticket 02 has not captured the dashboard's link generator request yet. The
-# request below (a JSON POST of the product URL, answered with the link at data.link) is a
-# stand-in in the usual shape; replace _GENERATOR_URL, _generator_request and
-# _affiliate_link_from with the captured request, and tests/fake_daraz.py with it.
-_GENERATOR_URL = f"https://{DASHBOARD_HOST}/api/link/generate"
-# PLACEHOLDER as well: the cheap logged-in request ticket 02 is to identify for the session
-# check. Any dashboard page that needs the session will do: it answers with a login
-# redirect (or 401/403) once the session has ended, as the generator does.
-_SESSION_CHECK_URL = f"https://{DASHBOARD_HOST}/api/user/info"
+# The dashboard's Link Convertor (ticket 02, captured 2026-12-02): a JSON POST of the page
+# URL, answered with both a short link (https://s.daraz.com.bd/…) and a deep link (the
+# app's daraz:// scheme, which Telegram doesn't make tappable). We post the short link.
+_GENERATOR_URL = f"https://{DASHBOARD_HOST}/newOffer/link-convert-v2.json"
+# A cheap request that needs the dashboard session (the Link Convertor's SubID list). It
+# answers with a login redirect (or 401/403) once the session has ended.
+_SESSION_CHECK_URL = f"https://{DASHBOARD_HOST}/subId-templates/list.json"
 
-# A Daraz product Test connection converts. PLACEHOLDER until ticket 02's real samples.
+# A Daraz product Test connection converts.
 _TEST_PRODUCT = Product(
-    key="daraz:350436789", clean_url="https://www.daraz.com.bd/products/i350436789.html"
+    key="daraz:114800407:1032614035",
+    clean_url=(
+        "https://www.daraz.com.bd/products/"
+        "odonil-natural-air-freshener-jasmine-mist-48gpack-of-4-i114800407-s1032614035.html"
+    ),
 )
 
 EXPIRED = (
@@ -100,7 +102,8 @@ class DarazAdapter:
         try:
             response = await self._http.post(
                 _GENERATOR_URL,
-                json={"url": product.clean_url},
+                # No SubID: an empty template key.
+                json={"jumpUrl": product.clean_url, "subIdTemplateKey": ""},
                 headers=_dashboard_headers(credentials) | {"Origin": f"https://{DASHBOARD_HOST}"},
             )
         except httpx.HTTPError as error:
@@ -110,9 +113,14 @@ class DarazAdapter:
         if not response.is_success:
             raise GenerationFailed(f"Daraz answered with an error ({response.status_code}).")
         try:
-            link = _affiliate_link_from(response.json())
+            answer = response.json()
         except ValueError:
-            link = None
+            answer = None
+        if isinstance(answer, dict) and answer.get("success") is False:
+            # Daraz refuses with HTTP 200 and a reason, e.g. a page it can't convert.
+            reason = str(answer.get("message") or "").strip() or "no reason given"
+            raise GenerationFailed(f"Daraz refused to convert the link: {reason}")
+        link = _affiliate_link_from(answer)
         if link is None:
             raise GenerationFailed("Daraz's answer had no affiliate link.")
         return link
@@ -130,6 +138,12 @@ class DarazAdapter:
             raise ConnectionExpired(EXPIRED)
         if not response.is_success:
             raise SessionCheckFailed(f"Daraz answered with an error ({response.status_code})")
+        try:
+            answer = response.json()
+        except ValueError:
+            answer = None
+        if not (isinstance(answer, dict) and answer.get("success") is True):
+            raise SessionCheckFailed("Daraz's answer to the session check was not a success")
 
 
 def _dashboard_headers(credentials: Credentials) -> dict[str, str]:
@@ -153,10 +167,10 @@ def _asks_to_log_in(response: httpx.Response) -> bool:
 
 
 def _affiliate_link_from(answer: Any) -> str | None:
-    """The affiliate link in the link generator's answer (PLACEHOLDER shape, see above):
-    a Daraz https link, or None."""
+    """The short link in the Link Convertor's answer (data.shortLink): a Daraz https link,
+    or None."""
     data = answer.get("data") if isinstance(answer, dict) else None
-    link = data.get("link") if isinstance(data, dict) else None
+    link = data.get("shortLink") if isinstance(data, dict) else None
     if not isinstance(link, str) or not link.startswith("https://"):
         return None
     host = _host(link)

@@ -62,6 +62,7 @@ async def test_test_connection_shows_an_affiliate_link_made_with_the_operators_c
 
     assert tested.status_code == 200
     body = tested.json()
+    # The short link, not the app-only daraz:// deep link Daraz also answers with.
     assert body["affiliate_url"] == "https://s.daraz.com.bd/s.AFF1"
     assert body["error"] is None
     assert body["connection"]["status"] == "active"
@@ -99,6 +100,19 @@ async def test_when_daraz_has_trouble_test_shows_the_error_and_keeps_the_status(
     assert "503" in tested["error"]
     assert tested["connection"]["status"] == "active"
     assert tested["connection"]["last_error"] == tested["error"]
+
+
+async def test_when_daraz_refuses_to_convert_test_shows_its_reason(
+    log_in: LogIn, fake_daraz: FakeDaraz
+) -> None:
+    operator = await connected_operator(log_in, fake_daraz)
+    fake_daraz.refuse_next("This product is not available for affiliate")
+
+    tested = (await operator.test_daraz()).json()
+
+    assert tested["affiliate_url"] is None
+    assert "This product is not available for affiliate" in tested["error"]
+    assert tested["connection"]["status"] == "active"
 
 
 async def test_pasting_fresh_cookies_after_expiry_makes_it_active_again(
