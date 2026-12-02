@@ -6,7 +6,7 @@
 
 **Status:** ready-for-human
 
-Needs the owner's Render and Supabase accounts and a git remote for Render to deploy from. Steps: `backend/README.md` → "Deploying".
+Needs the owner's Render and Supabase accounts and a git remote for Render to deploy from. Steps: [`docs/deployment-render.md`](../../../docs/deployment-render.md).
 
 - [ ] Supabase project created; the **session pooler** connection string (port 5432) is used as `DATABASE_URL` (Render has no IPv6 egress; the transaction pooler does not support `LISTEN`).
 - [ ] The connection mode is checked with `python -m app.cli check-listen-notify` against that URL: `LISTEN/NOTIFY` works (keep `JOBS_LISTEN_NOTIFY=true`), or the polling fallback is configured (`JOBS_LISTEN_NOTIFY=false`). The result is noted in this ticket.

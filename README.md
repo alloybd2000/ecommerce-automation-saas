@@ -20,6 +20,11 @@ Postgres and Procrastinate), Telethon listening to channels (replaced by forward
 bot), aiogram (the bot calls the Bot API directly), and WebSockets/SSE (nothing needs
 live updates yet). WhatsApp (Node.js, Baileys) is out of scope for now.
 
+# Deployment
+
+[`docs/deployment-render.md`](docs/deployment-render.md) deploys the system to Render and
+Supabase, step by step.
+
 # User manual
 
 [`docs/user-manual.md`](docs/user-manual.md) explains how to onboard the Telegram bot

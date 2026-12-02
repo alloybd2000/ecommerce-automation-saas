@@ -144,14 +144,5 @@ python -m app.cli check-listen-notify                                # LISTEN/NO
 
 ## Deploying (Render free + Supabase)
 
-1. Supabase: create a project; copy the **Session pooler** connection string (port 5432).
-   Render has no IPv6 egress, so the direct connection is not reachable; the transaction
-   pooler (port 6543) does not support `LISTEN`.
-2. Locally, with `DATABASE_URL` set to that string, run `python -m app.cli check-listen-notify`.
-   If it fails, set `JOBS_LISTEN_NOTIFY=false` on Render (the worker polls every
-   `JOBS_POLLING_INTERVAL_SECONDS`).
-3. Render: New → Blueprint → this repo (`render.yaml`). Enter `DATABASE_URL` and
-   `TELEGRAM_BOT_TOKEN`. `TELEGRAM_WEBHOOK_SECRET` is generated.
-4. Run `allowlist` for the operator's Telegram ID, then `set-webhook` with the Render URL
-   (use the same `TELEGRAM_WEBHOOK_SECRET` locally as Render generated).
-5. Forward a post to the bot; the preview comes back in the operator chat.
+See [`docs/deployment-render.md`](../docs/deployment-render.md): Supabase, the backend
+Blueprint, the portal static site, the webhook, the cron and a live check.

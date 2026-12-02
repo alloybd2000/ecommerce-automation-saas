@@ -1,0 +1,236 @@
+# Deploying to Render and Supabase
+
+This guide puts the system on free hosting, as [ADR-0002](adr/0002-render-free-tier-hosting.md)
+decides: the backend on a Render web service, the portal on a Render static site, and
+Postgres on Supabase. It's ticket 12 (`.scratch/sprint-1/issues/12-deploy-render-supabase.md`).
+Tick that ticket's boxes as you go.
+
+## What runs where
+
+| Part | Where | Notes |
+|---|---|---|
+| Backend: portal API, Telegram webhook, `/tick`, job worker | Render web service `affiliate-backend` (free) | Defined in [`render.yaml`](../render.yaml). Sleeps after about 15 minutes without traffic. |
+| Portal | Render static site | Built with Vite. Its `/api/*` is rewritten to the backend, so the portal and the API share one origin and the session cookie is first-party. |
+| Database (data, job queue, link cache) | Supabase Postgres (free) | Use the **session pooler** URL. |
+| Timed work: Daraz session checks, resuming interrupted sends | cron-job.org calls `POST /tick` every 6 hours | Authenticated with the `X-Tick-Secret` header. |
+
+Telegram sends updates straight to the backend's URL (`/telegram/webhook`). The Telegram
+login only works on the **portal's** domain, the one registered with @BotFather.
+
+The examples below use these names. Replace them with the real ones Render gives you:
+
+- `<backend>`: the backend's URL, e.g. `https://affiliate-backend.onrender.com`
+- `<portal>`: the portal's URL, e.g. `https://affiliate-portal.onrender.com`
+
+## Before you start
+
+- A Render account and a Supabase account. Both free plans work without a credit card.
+- The repo pushed to GitHub or GitLab. Render deploys from a git remote, and this repo
+  doesn't have one yet (`docs/todos/migrate-issue-tracker-to-github.md`).
+- The bot's token from @BotFather, and your own numeric Telegram ID (from @userinfobot).
+- A cron-job.org account.
+- The local Docker setup from [`backend/README.md`](../backend/README.md). You run the
+  one-off commands (allowlist, set-webhook) from it against the production database,
+  because Render's free plan has no shell.
+
+## 1. Create the database (Supabase)
+
+1. Create a project. Pick the region closest to your operators (for Bangladesh,
+   Singapore). Save the database password.
+2. Open **Connect** and copy the **Session pooler** connection string (port **5432**).
+   - Don't use the direct connection: Render has no IPv6, and Supabase's direct host is
+     IPv6 only.
+   - Don't use the transaction pooler (port 6543): it doesn't support `LISTEN`, which the
+     job queue uses.
+3. Put the password into the string. If it contains `@`, `:`, `/` or `#`, URL-encode it.
+   This string is `DATABASE_URL`.
+4. Check whether the connection supports `LISTEN/NOTIFY`:
+
+   ```sh
+   cd backend
+   docker compose run --rm -e DATABASE_URL='<session pooler URL>' backend \
+     python -m app.cli check-listen-notify
+   ```
+
+   If it works, keep `JOBS_LISTEN_NOTIFY=true`. If it fails, set `JOBS_LISTEN_NOTIFY=false`
+   on Render in step 3. The worker then polls every `JOBS_POLLING_INTERVAL_SECONDS`
+   (5 s). Note the result in ticket 12.
+
+You don't need to create any tables. The backend runs its migrations every time it
+starts.
+
+## 2. Generate the secrets
+
+Generate these on your machine and keep them in a password manager:
+
+```sh
+# CREDENTIALS_MASTER_KEY: encrypts the operators' Daraz cookies. 32 random bytes, base64.
+python3 -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())"
+
+# TICK_SECRET: the cron sends it to /tick.
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Render generates `TELEGRAM_WEBHOOK_SECRET` itself (step 3). Use a new
+`CREDENTIALS_MASTER_KEY` for production, not your local one.
+
+## 3. Deploy the backend (Render Blueprint)
+
+1. In Render: **New → Blueprint**, then pick the repo. Render reads `render.yaml` and
+   offers the `affiliate-backend` web service on the free plan.
+2. Enter the values that `render.yaml` leaves to the dashboard:
+
+   | Variable | Value |
+   |---|---|
+   | `DATABASE_URL` | The session pooler URL from step 1 |
+   | `TELEGRAM_BOT_TOKEN` | The bot's token |
+   | `CREDENTIALS_MASTER_KEY` | From step 2 |
+
+   `TELEGRAM_WEBHOOK_SECRET` is generated. `PYTHON_VERSION`, `JOBS_LISTEN_NOTIFY` and
+   `LOG_LEVEL` are set by the Blueprint.
+3. Apply. Render builds with `pip install .` and then starts with
+   `alembic upgrade head && uvicorn …`, so the migrations run first.
+4. `render.yaml` doesn't list these yet, so add them under the service's
+   **Environment** and save. Saving redeploys.
+
+   | Variable | Value | Without it |
+   |---|---|---|
+   | `TICK_SECRET` | From step 2 | Every `/tick` is refused (401), so Daraz expiry is never detected. |
+   | `OWNER_TELEGRAM_ID` | Your Telegram ID | Access requests from the login page don't reach you in Telegram. Only `access-requests` lists them. |
+   | `TELEGRAM_BOT_USERNAME` | The bot's username, without `@` | Nothing breaks: the login button uses the bot's ID, which comes from the token. |
+   | `JOBS_LISTEN_NOTIFY` | `false`, only if step 1.4 failed | |
+
+5. Check it: `curl <backend>/health` should print `"status":"ok"` and `"database":"ok"`.
+   The first request after a sleep can take 30–60 s.
+
+## 4. Deploy the portal (Render static site)
+
+`render.yaml` has no portal yet, so create it in the dashboard:
+
+1. **New → Static Site**, then pick the same repo.
+2. Settings:
+
+   | Setting | Value |
+   |---|---|
+   | Root directory | `portal` |
+   | Build command | `npm ci && npm run build` |
+   | Publish directory | `dist` |
+   | Environment variable | `NODE_VERSION` = `22.16.0` (the same as `portal/Dockerfile`) |
+
+3. Under **Redirects/Rewrites**, add this rule:
+
+   | Source | Destination | Action |
+   |---|---|---|
+   | `/api/*` | `<backend>/api/*` | Rewrite |
+
+   Use **Rewrite**, not Redirect. A rewrite serves the backend's response at the portal's
+   own URL, so the browser stores the session cookie for the portal's domain. Only `/api`
+   goes through the portal: Telegram and the cron call the backend directly.
+4. Deploy, then open `<portal>/api/auth/config`. It should show the bot's ID. If you get
+   the portal's HTML or a 404, the rewrite isn't working.
+
+## 5. Register the login domain (@BotFather)
+
+In @BotFather, send `/setdomain`, pick the bot, and send the portal's host without
+`https://` (e.g. `affiliate-portal.onrender.com`).
+
+A bot has one login domain at a time. This replaces your local tunnel's domain, so the
+**Log in with Telegram** button stops working locally until you set it back.
+
+## 6. Point the bot's webhook at the backend
+
+Copy `TELEGRAM_WEBHOOK_SECRET` from the backend's **Environment** page on Render, then run:
+
+```sh
+cd backend
+docker compose run --rm \
+  -e DATABASE_URL='<session pooler URL>' \
+  -e TELEGRAM_BOT_TOKEN='<bot token>' \
+  -e TELEGRAM_WEBHOOK_SECRET='<value from Render>' \
+  backend python -m app.cli set-webhook --url <backend>/telegram/webhook
+```
+
+The secret must match Render's. Telegram sends it with every update, and the backend
+refuses updates without it.
+
+> **Warning.** A bot has one webhook. `docker compose --profile tunnel up` (or
+> `COMPOSE_PROFILES=tunnel` in `.env`) points it back at your ngrok tunnel, and production
+> then stops getting updates. Use a separate bot for local development, or run this step
+> again afterwards.
+
+## 7. Let yourself in
+
+1. Allowlist yourself in the production database:
+
+   ```sh
+   docker compose run --rm -e DATABASE_URL='<session pooler URL>' backend \
+     python -m app.cli allowlist --telegram-id <your Telegram ID>
+   ```
+
+2. In Telegram, open the bot and press **Start**. This lets it message you with access
+   requests (`OWNER_TELEGRAM_ID`).
+3. Open `<portal>`, click **Log in with Telegram**, and confirm. The portal should show
+   **Logged in as \<your name\>**. Reload the page: you should still be logged in. If
+   reloading logs you out, the session cookie isn't surviving the rewrite (see
+   Troubleshooting).
+
+After that, other operators request access from the login page, and you approve them in
+Telegram ([user manual](user-manual.md), A5).
+
+## 8. Schedule the tick (cron-job.org)
+
+Create a cron job:
+
+| Field | Value |
+|---|---|
+| URL | `<backend>/tick` |
+| Method | `POST` |
+| Header | `X-Tick-Secret: <TICK_SECRET>` |
+| Schedule | Every 6 hours |
+| Timeout | The maximum. The first call after a sleep waits for the backend to start. |
+
+Run it once by hand. It should answer `200 {"ok": true}`; a 401 means the secret doesn't
+match. Move it to every minute once scheduled posts exist (ADR-0002).
+
+## 9. Live check
+
+These come from ticket 12:
+
+- [ ] Forward a post to the bot: the draft preview arrives in your chat.
+- [ ] A Telegram account that isn't allowlisted messages the bot: no reply.
+- [ ] Wait until the backend sleeps (about 15 minutes idle), then forward a post: the
+      preview still arrives, 30–60 s late.
+- [ ] In the portal, connect Daraz (paste cookies, then **Test connection**) and add a
+      destination channel. Both should show their status.
+
+## Later deploys
+
+- **Code:** Render auto-deploys the backend and the portal on every push to the deployed
+  branch. The backend runs any new migrations as it starts.
+- **Rolling back:** Render's **Rollback** redeploys an older build, but it doesn't undo
+  migrations. If a deploy added one, check that the older code still works with the new
+  schema before you roll back.
+- **Moving the domain** (custom domain or a new service name): run step 5 again with the
+  new portal host, and step 6 if the backend's URL changed. Update the rewrite in step 4
+  and the cron URL in step 8.
+
+### Changing secrets
+
+| Secret | After changing it |
+|---|---|
+| `TELEGRAM_WEBHOOK_SECRET` | Run step 6 again with the new value. |
+| `TICK_SECRET` | Update the cron header. |
+| `CREDENTIALS_MASTER_KEY` | Saved Daraz cookies become unreadable, so every operator pastes theirs again. Only change it if it leaked. |
+| `TELEGRAM_BOT_TOKEN` (revoked in @BotFather) | Update it on Render, then run step 6 again. The bot's ID stays the same. |
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| `/health` reports a database error | The wrong Supabase URL (direct or transaction pooler), or a password that isn't URL-encoded. Use the session pooler on port 5432. |
+| Telegram's login popup says "Bot domain invalid" | @BotFather's domain isn't the portal's host (step 5). |
+| Login works, but a reload logs you out, or every action fails with "Something went wrong" | The `/api/*` rewrite is missing or set to Redirect, or the session cookie isn't passed through. Check `<portal>/api/me` in the browser's network tab: after login it should return 200, not 401. |
+| The bot gets no updates | Check the webhook with `curl https://api.telegram.org/bot<token>/getWebhookInfo`. Its `url` must be `<backend>/telegram/webhook`. If `last_error_message` mentions 401 or 403, the secret doesn't match (step 6). |
+| Daraz expiry is never detected | The cron isn't running, or `TICK_SECRET` doesn't match (step 8). |
+| The first preview of the day is slow | Normal on the free plan: the backend was asleep. Telegram retries, so the post isn't lost. |
+| Supabase says the project is paused | Free projects pause after a long period without activity. Resume it in the Supabase dashboard. |
