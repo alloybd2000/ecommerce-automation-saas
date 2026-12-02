@@ -1,10 +1,23 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ApiError, api, type Channel, type ChannelStatus } from "./api";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  ConfirmButton,
+  Icon,
+  Input,
+  LoadingRow,
+  type Tone,
+  formatDate,
+} from "./ui";
 
-const STATUS_BADGE: Record<ChannelStatus, { label: string; className: string }> = {
-  ok: { label: "OK", className: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
-  bot_not_admin: { label: "Bot not admin", className: "bg-amber-50 text-amber-800 ring-amber-200" },
-  unreachable: { label: "Unreachable", className: "bg-red-50 text-red-700 ring-red-200" },
+const STATUS_BADGE: Record<ChannelStatus, { label: string; tone: Tone }> = {
+  ok: { label: "OK", tone: "success" },
+  bot_not_admin: { label: "Bot not admin", tone: "warning" },
+  unreachable: { label: "Unreachable", tone: "danger" },
 };
 
 function errorMessage(error: unknown): string {
@@ -23,14 +36,18 @@ function channelName(channel: Channel): string {
 export function Channels({ csrfToken }: { csrfToken: string }) {
   const [channels, setChannels] = useState<Channel[] | null>(null);
   const [typed, setTyped] = useState("");
-  const [busy, setBusy] = useState<string | null>(null); // "register" or a channel id
+  const [busy, setBusy] = useState<string | null>(null); // "register", or "verify:"/"remove:" + a channel id
+  const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     api
       .channels()
       .then(setChannels)
-      .catch((e) => setError(errorMessage(e)));
+      .catch((e) => {
+        setLoadFailed(true);
+        setError(errorMessage(e));
+      });
   }, []);
 
   useEffect(load, [load]);
@@ -58,92 +75,126 @@ export function Channels({ csrfToken }: { csrfToken: string }) {
   };
 
   const reverify = (channel: Channel) =>
-    runAction(channel.id, async () => {
+    runAction(`verify:${channel.id}`, async () => {
       const updated = await api.reverifyChannel(csrfToken, channel.id);
       setChannels((current) => current?.map((c) => (c.id === updated.id ? updated : c)) ?? null);
     });
 
   const remove = (channel: Channel) =>
-    runAction(channel.id, async () => {
+    runAction(`remove:${channel.id}`, async () => {
       await api.removeChannel(csrfToken, channel.id);
       setChannels((current) => current?.filter((c) => c.id !== channel.id) ?? null);
     });
 
   return (
-    <section className="space-y-4">
-      <div>
-        <h2 className="text-lg font-semibold">Destination channels</h2>
-        <p className="text-sm text-slate-600">
-          Where the bot publishes. Add the bot to your channel as an admin with “Post messages”,
-          then register the channel by its @username or chat ID.
-        </p>
+    <Card>
+      <CardHeader
+        icon={<Icon.Send className="size-5" />}
+        title="Destination channels"
+        description={
+          <>
+            Where the bot publishes. Add the bot to your channel as an admin with{" "}
+            <span className="font-medium text-fg-soft">Post messages</span>, then add it by its @username
+            or chat ID.
+          </>
+        }
+        aside={
+          channels && channels.length > 0 ? (
+            <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-xs font-medium text-fg-muted ring-1 ring-line">
+              {channels.length} {channels.length === 1 ? "channel" : "channels"}
+            </span>
+          ) : undefined
+        }
+      />
+
+      <div className="space-y-3 px-5 py-4">
+        <form onSubmit={register} className="flex flex-col gap-2 sm:flex-row">
+          <label htmlFor="channel-input" className="sr-only">
+            Channel @username or chat ID
+          </label>
+          <Input
+            id="channel-input"
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            placeholder="@yourchannel or -100…"
+            autoComplete="off"
+            className="min-w-0 sm:flex-1"
+          />
+          <Button
+            type="submit"
+            icon={<Icon.Plus />}
+            loading={busy === "register"}
+            disabled={busy !== null || !typed.trim()}
+          >
+            {busy === "register" ? "Checking…" : "Add channel"}
+          </Button>
+        </form>
+
+        {error && <Alert tone="error">{error}</Alert>}
       </div>
 
-      <form onSubmit={register} className="flex gap-2">
-        <input
-          value={typed}
-          onChange={(e) => setTyped(e.target.value)}
-          placeholder="@channel or -100…"
-          aria-label="Channel @username or chat ID"
-          className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
-        <button
-          type="submit"
-          disabled={busy !== null || !typed.trim()}
-          className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-        >
-          {busy === "register" ? "Checking…" : "Register"}
-        </button>
-      </form>
-
-      {error && (
-        <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
-          {error}
-        </p>
-      )}
-
       {channels === null ? (
-        <p className="text-sm text-slate-500">Loading channels…</p>
+        !loadFailed && <LoadingRow label="Loading channels…" />
       ) : channels.length === 0 ? (
-        <p className="text-sm text-slate-500">No channels registered yet.</p>
+        <div className="flex flex-col items-center border-t border-line px-5 py-8 text-center">
+          <div className="flex size-11 items-center justify-center rounded-full bg-surface-muted text-fg-muted ring-1 ring-line">
+            <Icon.Megaphone className="size-6" />
+          </div>
+          <p className="mt-3 text-sm font-medium text-fg">No channels yet</p>
+          <p className="mt-1 max-w-xs text-sm text-fg-muted">
+            Add your first Telegram channel above to start publishing.
+          </p>
+        </div>
       ) : (
-        <ul className="divide-y divide-slate-200 rounded-lg ring-1 ring-slate-200">
+        <ul className="divide-y divide-line border-t border-line">
           {channels.map((channel) => (
-            <li key={channel.id} className="flex flex-wrap items-center gap-3 p-3">
+            <li
+              key={channel.id}
+              className="flex flex-wrap items-center gap-x-3.5 gap-y-2 px-5 py-3 transition-colors hover:bg-surface-muted/60"
+            >
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-sky-50 text-sky-600 ring-1 ring-sky-100 dark:bg-sky-500/10 dark:text-sky-400 dark:ring-sky-500/20">
+                <Icon.Send className="size-4" />
+              </div>
               <div className="min-w-0 flex-1">
-                <p className="truncate font-medium">{channel.title || channelName(channel)}</p>
-                <p className="truncate text-xs text-slate-500">
-                  {channelName(channel)} · checked{" "}
-                  {new Date(channel.last_checked_at).toLocaleString()}
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="truncate text-sm font-medium text-fg">
+                    {channel.title || channelName(channel)}
+                  </p>
+                  <Badge tone={STATUS_BADGE[channel.status].tone}>{STATUS_BADGE[channel.status].label}</Badge>
+                </div>
+                <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-fg-muted">
+                  <span className="font-mono">{channelName(channel)}</span>
+                  <span aria-hidden="true">·</span>
+                  <Icon.Clock className="size-3" />
+                  Checked {formatDate(channel.last_checked_at)}
                 </p>
               </div>
-              <span
-                className={`rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${STATUS_BADGE[channel.status].className}`}
-              >
-                {STATUS_BADGE[channel.status].label}
-              </span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Icon.Refresh className="size-3.5" />}
                   onClick={() => reverify(channel)}
+                  loading={busy === `verify:${channel.id}`}
                   disabled={busy !== null}
-                  className="rounded-lg px-3 py-1 text-sm ring-1 ring-slate-300 hover:bg-slate-50 disabled:opacity-50"
                 >
-                  {busy === channel.id ? "…" : "Re-verify"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => remove(channel)}
+                  Re-verify
+                </Button>
+                <ConfirmButton
+                  size="sm"
+                  label="Remove"
+                  question="Remove this channel?"
+                  confirmLabel="Remove"
+                  icon={<Icon.Trash className="size-3.5" />}
+                  onConfirm={() => remove(channel)}
+                  loading={busy === `remove:${channel.id}`}
                   disabled={busy !== null}
-                  className="rounded-lg px-3 py-1 text-sm text-red-700 ring-1 ring-red-200 hover:bg-red-50 disabled:opacity-50"
-                >
-                  Remove
-                </button>
+                />
               </div>
             </li>
           ))}
         </ul>
       )}
-    </section>
+    </Card>
   );
 }

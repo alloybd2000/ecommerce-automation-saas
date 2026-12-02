@@ -1,1 +1,85 @@
 @import "tailwindcss";
+
+/* Dark mode follows a `dark` class on <html> (set by theme.ts), not only the OS setting,
+   so the operator can pick a theme. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Semantic colours: components use bg-surface, text-fg-muted, ring-line… and the theme
+   swaps the values, so most markup needs no dark: variants. */
+:root {
+  --canvas: #eef1f6;
+  --surface: #ffffff;
+  --surface-muted: #f7f8fb;
+  --fg: #0f172a;
+  --fg-soft: #334155;
+  --fg-muted: #64748b;
+  --line: #e3e7ef;
+  --line-strong: #cbd2de;
+  color-scheme: light;
+}
+
+.dark {
+  --canvas: #0a0c12;
+  --surface: #12151d;
+  --surface-muted: #181c26;
+  --fg: #e7e9ef;
+  --fg-soft: #c4c9d4;
+  --fg-muted: #8a92a6;
+  --line: #222736;
+  --line-strong: #323a4d;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-fg: var(--fg);
+  --color-fg-soft: var(--fg-soft);
+  --color-fg-muted: var(--fg-muted);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+}
+
+@theme {
+  /* System fonts only: the portal talks to nothing but its own API (spec). */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-brand-50: #eef2ff;
+  --color-brand-100: #e0e7ff;
+  --color-brand-300: #a5b4fc;
+  --color-brand-400: #818cf8;
+  --color-brand-500: #6366f1;
+  --color-brand-600: #4f46e5;
+  --color-brand-700: #4338ca;
+  --color-brand-900: #1e1b4b;
+
+  --color-telegram: #2aabee;
+  --color-telegram-dark: #229ed9;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    @apply bg-canvas text-fg;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand-500;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

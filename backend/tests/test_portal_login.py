@@ -199,7 +199,10 @@ async def test_portal_learns_which_bot_to_log_in_with(
         async with httpx.AsyncClient(transport=transport, base_url="https://app.test") as client:
             response = await client.get("/api/auth/config")
 
-    assert response.json() == {"telegram_bot_username": "deals_test_bot"}
+    assert response.json() == {
+        "telegram_bot_username": "deals_test_bot",
+        "telegram_bot_id": 123456,  # the part of BOT_TOKEN before the colon
+    }
 
 
 async def test_login_signed_exactly_as_telegram_signs_it_is_accepted(

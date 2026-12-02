@@ -1,12 +1,25 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ApiError, api, type Connection, type ConnectionStatus } from "./api";
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  ConfirmButton,
+  Icon,
+  LoadingRow,
+  Textarea,
+  type Tone,
+  formatDate,
+} from "./ui";
 
 const MERCHANT = "daraz";
 
-const STATUS_BADGE: Record<ConnectionStatus, { label: string; className: string }> = {
-  active: { label: "Active", className: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
-  expired: { label: "Expired", className: "bg-amber-50 text-amber-800 ring-amber-200" },
-  not_connected: { label: "Not connected", className: "bg-slate-50 text-slate-600 ring-slate-200" },
+const STATUS_BADGE: Record<ConnectionStatus, { label: string; tone: Tone }> = {
+  active: { label: "Active", tone: "success" },
+  expired: { label: "Expired", tone: "warning" },
+  not_connected: { label: "Not connected", tone: "neutral" },
 };
 
 function errorMessage(error: unknown): string {
@@ -17,8 +30,13 @@ function errorMessage(error: unknown): string {
   return "Something went wrong. Please try again.";
 }
 
-function when(at: string | null): string {
-  return at ? new Date(at).toLocaleString() : "never";
+function Fact({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <dt className="text-xs font-medium text-fg-muted">{label}</dt>
+      <dd className="mt-0.5 text-sm font-medium text-fg">{value}</dd>
+    </div>
+  );
 }
 
 /** Paste the Daraz affiliate dashboard cookies, see the status, test, disconnect and wipe.
@@ -77,102 +95,120 @@ export function DarazConnection({ csrfToken }: { csrfToken: string }) {
   const connected = connection !== null && connection.status !== "not_connected";
 
   return (
-    <section className="space-y-4">
-      <div className="flex items-center gap-3">
-        <h2 className="text-lg font-semibold">Daraz connection</h2>
-        {connection && (
-          <span
-            className={`rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${STATUS_BADGE[connection.status].className}`}
-          >
-            {STATUS_BADGE[connection.status].label}
-          </span>
-        )}
-      </div>
+    <Card>
+      <CardHeader
+        icon={<Icon.Link className="size-5" />}
+        title="Daraz connection"
+        description="Links are converted with your own Daraz affiliate dashboard session."
+        aside={connection && <Badge tone={STATUS_BADGE[connection.status].tone}>{STATUS_BADGE[connection.status].label}</Badge>}
+      />
 
       {connection === null ? (
-        <p className="text-sm text-slate-500">Loading…</p>
+        error ? (
+          <div className="px-5 py-4">
+            <Alert tone="error">{error}</Alert>
+          </div>
+        ) : (
+          <LoadingRow label="Loading connection…" />
+        )
       ) : (
-        <>
-          <p className="text-sm text-slate-600">{connection.credential_form.instructions}</p>
-
+        <div className="space-y-4 px-5 py-4">
           {connected && (
-            <div className="space-y-1 text-sm text-slate-600">
-              <p>
-                Cookies saved {when(connection.connected_at)} · last verified{" "}
-                {when(connection.last_verified_at)} · last checked{" "}
-                {when(connection.last_checked_at)}
-              </p>
-              {connection.expired_at && (
-                <p className="text-amber-800">Found expired {when(connection.expired_at)}</p>
-              )}
-              {connection.last_error && (
-                <p className="text-amber-800">Last error: {connection.last_error}</p>
-              )}
-            </div>
+            <dl className="grid grid-cols-1 gap-3 rounded-lg bg-surface-muted px-4 py-3 ring-1 ring-inset ring-line sm:grid-cols-3">
+              <Fact label="Cookies saved" value={formatDate(connection.connected_at)} />
+              <Fact label="Last verified" value={formatDate(connection.last_verified_at)} />
+              <Fact label="Last checked" value={formatDate(connection.last_checked_at)} />
+            </dl>
           )}
 
-          <form onSubmit={save} className="space-y-2">
-            <textarea
+          {/* When it expired, last_error holds the same reason: one alert, not two. */}
+          {connection.expired_at ? (
+            <Alert tone="warning" title={`Found expired ${formatDate(connection.expired_at)}`}>
+              {connection.last_error && <p>{connection.last_error}</p>}
+              <p>Paste fresh cookies below to reconnect.</p>
+            </Alert>
+          ) : (
+            connection.last_error && (
+              <Alert tone="warning" title="Last error">
+                {connection.last_error}
+              </Alert>
+            )
+          )}
+
+          <form onSubmit={save} className="space-y-3">
+            <div>
+              <label htmlFor="daraz-cookies" className="flex items-center gap-2 text-sm font-medium text-fg">
+                <Icon.Cookie className="text-fg-muted" />
+                {connection.credential_form.label}
+              </label>
+              <p className="mt-0.5 text-sm leading-relaxed text-fg-muted">
+                {connection.credential_form.instructions}
+              </p>
+            </div>
+            <Textarea
+              id="daraz-cookies"
               value={pasted}
               onChange={(e) => setPasted(e.target.value)}
               placeholder='[{"domain": ".daraz.com.bd", "name": "…", "value": "…", …}]'
-              aria-label={connection.credential_form.label}
               rows={4}
               spellCheck={false}
               autoComplete="off"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs"
+              className="font-mono text-xs"
             />
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="submit"
-                disabled={busy !== null || !pasted.trim()}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-              >
+            <p className="flex items-center gap-1.5 text-xs text-fg-muted">
+              <Icon.Shield className="size-3.5" />
+              Stored encrypted. Saved cookies are never shown again.
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+              <Button type="submit" loading={busy === "save"} disabled={busy !== null || !pasted.trim()}>
                 {busy === "save" ? "Saving…" : connected ? "Replace cookies" : "Save cookies"}
-              </button>
+              </Button>
               {connected && (
                 <>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    icon={<Icon.Zap />}
                     onClick={test}
+                    loading={busy === "test"}
                     disabled={busy !== null}
-                    className="rounded-lg px-4 py-2 text-sm ring-1 ring-slate-300 hover:bg-slate-50 disabled:opacity-50"
                   >
                     {busy === "test" ? "Testing…" : "Test connection"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={disconnect}
-                    disabled={busy !== null}
-                    className="rounded-lg px-4 py-2 text-sm text-red-700 ring-1 ring-red-200 hover:bg-red-50 disabled:opacity-50"
-                  >
-                    Disconnect &amp; wipe
-                  </button>
+                  </Button>
+                  <div className="ml-auto">
+                    <ConfirmButton
+                      label="Disconnect & wipe"
+                      question="Wipe the saved cookies?"
+                      confirmLabel="Disconnect & wipe"
+                      icon={<Icon.Trash />}
+                      onConfirm={disconnect}
+                      loading={busy === "disconnect"}
+                      disabled={busy !== null}
+                    />
+                  </div>
                 </>
               )}
             </div>
           </form>
-        </>
-      )}
 
-      {tested?.url && (
-        <p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">
-          It works. Daraz made this affiliate link:{" "}
-          <a href={tested.url} target="_blank" rel="noreferrer" className="break-all underline">
-            {tested.url}
-          </a>
-        </p>
+          {tested?.url && (
+            <Alert tone="success" title="It works">
+              Daraz made this affiliate link:{" "}
+              <a
+                href={tested.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 break-all font-medium underline underline-offset-2"
+              >
+                {tested.url}
+                <Icon.External className="size-3.5" />
+              </a>
+            </Alert>
+          )}
+          {tested?.error && <Alert tone="warning">{tested.error}</Alert>}
+          {error && <Alert tone="error">{error}</Alert>}
+        </div>
       )}
-      {tested?.error && (
-        <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
-          {tested.error}
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">
-          {error}
-        </p>
-      )}
-    </section>
+    </Card>
   );
 }

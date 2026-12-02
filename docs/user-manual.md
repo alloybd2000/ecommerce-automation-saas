@@ -65,6 +65,7 @@ That `https://…` address is the system's **public address**; the steps below c
 ### A4. Register the login domain
 
 The portal's "Log in with Telegram" button only works on a domain registered for the bot.
+Anywhere else, Telegram's login popup says "Bot domain invalid".
 
 1. In **@BotFather**, send `/setdomain` and choose your bot.
 2. Send the public address's host, without `https://`, e.g. `something.ngrok-free.dev`.
@@ -127,6 +128,9 @@ Treat the job like the settings file: the header holds a secret.
 Your session lasts 30 days, and closing the browser doesn't end it. Click **Log out**
 to end it, for example on a shared computer.
 
+The switch at the top (sun, screen, moon) picks a light, system or dark theme. **System**
+follows your device's setting, and the browser remembers your choice.
+
 Your first login also **links you to the bot**. Until you've logged in once, the bot
 ignores your messages.
 
@@ -167,7 +171,8 @@ you. To give it that access:
    product.
 
 The cookies are stored encrypted and are never shown again, not even to you.
-**Disconnect & wipe** deletes them.
+**Disconnect & wipe** deletes them: the portal asks once more, and you click
+**Disconnect & wipe** again to confirm.
 
 When Daraz logs you out, the status turns **Expired** and the bot sends you **one alert**
 in the operator chat: "⚠ Your Daraz connection has expired…". The system finds this out
@@ -202,7 +207,7 @@ post with many new products takes a few seconds longer.
 | No preview, and you're logged in | The system may be stopped, or its public address may have changed. The system owner runs A3 again and checks `docker compose logs backend`. |
 | The first preview after a while is slow | The system was waking up. Telegram keeps retrying, so the forward isn't lost. |
 | The portal says "This Telegram account isn't allowed to use the portal yet" | Request access on the login page, then log in again once the system owner approves it (A5). |
-| The login button says "Bot domain invalid" | The login domain isn't registered, or doesn't match the address you opened. The system owner does A4. |
+| The Telegram login popup says "Bot domain invalid" | The login domain isn't registered, or doesn't match the address you opened. The system owner does A4. |
 | The portal says "The Telegram login couldn't be verified" | Try again. Each login can only be used once and must be completed within an hour. |
 | Every Daraz link fails with "connection expired" | Your Daraz connection expired. Paste fresh cookies (B3), then press **Retry**. |
 

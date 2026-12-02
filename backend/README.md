@@ -78,8 +78,9 @@ ticket 12.
 
 ### Against a real Telegram bot
 
-Telegram only delivers webhooks to a public HTTPS URL, and its Login Widget only works on
-the domain registered for the bot. The compose `tunnel` profile starts an ngrok tunnel to
+Telegram only delivers webhooks to a public HTTPS URL, and Telegram login (the popup the
+portal's **Log in with Telegram** button opens) only works on the domain registered for the
+bot. The compose `tunnel` profile starts an ngrok tunnel to
 the portal (which forwards the API and the webhook to the backend) and, once the tunnel is
 up, a one-shot `telegram-webhook` service points the bot's webhook at it.
 

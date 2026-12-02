@@ -5,7 +5,7 @@ The architecture decisions behind this list are in [`docs/adr/`](docs/adr/).
 
 | Area | Choice | Notes |
 |---|---|---|
-| Portal (frontend) | React, Vite, Tailwind CSS, TypeScript | `portal/`. Talks only to the portal API, on the same origin. |
+| Portal (frontend) | React, Vite, Tailwind CSS, TypeScript | `portal/`. Talks only to the portal API, on the same origin (system fonts, no web fonts). No component library: a small UI kit in `portal/src/ui.tsx`, and colours as theme tokens in `portal/src/index.css` for the light and dark themes. |
 | Backend | Python 3.12, FastAPI, SQLAlchemy 2 (async, psycopg 3), Alembic | `backend/`. One process holds the portal API, the Telegram webhook, `/health` and the job worker ([ADR-0002](docs/adr/0002-render-free-tier-hosting.md)). |
 | Jobs and queue | Procrastinate, a job queue stored in Postgres | Runs inside the backend process. No Redis ([ADR-0002](docs/adr/0002-render-free-tier-hosting.md)). |
 | Database | PostgreSQL | Supabase (free) in production, Docker locally. The only data store: operator data, the job queue and the link cache. |

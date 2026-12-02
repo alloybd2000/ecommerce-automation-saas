@@ -62,9 +62,15 @@ CsrfProtectedSession = Annotated[Session, Depends(csrf_protected_session)]
 
 
 @router.get("/auth/config")
-async def auth_config(request: Request) -> dict[str, str]:
-    """What the portal needs to render the Telegram Login Widget."""
-    return {"telegram_bot_username": request.app.state.settings.telegram_bot_username}
+async def auth_config(request: Request) -> dict[str, str | int]:
+    """What the portal needs to start a Telegram login: the bot's username, and its
+    numeric ID for the portal's own login button. The ID is the bot's public Telegram
+    user ID, the token's part before the colon, not the secret part."""
+    settings = request.app.state.settings
+    return {
+        "telegram_bot_username": settings.telegram_bot_username,
+        "telegram_bot_id": int(settings.telegram_bot_token.split(":", 1)[0]),
+    }
 
 
 def require_json(content_type: Annotated[str | None, Header()] = None) -> None:

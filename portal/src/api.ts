@@ -64,7 +64,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  config: () => request<{ telegram_bot_username: string }>("/api/auth/config"),
+  config: () =>
+    request<{ telegram_bot_username: string; telegram_bot_id: number }>("/api/auth/config"),
 
   me: () => request<Me>("/api/me"),
 
