@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +49,29 @@ class AccountTaken(Exception):
     """The Telegram account is already another operator's listener."""
 
     reason = "This Telegram account is already the listener of another operator."
+
+
+class ListenerUnavailable(Exception):
+    """The operator has no working listener connection."""
+
+    reason = "Your listener connection isn't working."
+
+
+class ListenerNotConnected(ListenerUnavailable):
+    reason = "Connect a Telegram account first: the listener isn't connected."
+
+
+class ListenerExpired(ListenerUnavailable):
+    reason = "Your listener connection stopped working. Log in again to reconnect."
+
+
+@dataclass(frozen=True)
+class ActiveSession:
+    """The listener connection's session string, opened for a call to Telegram, and when
+    it was connected (which identifies it: a reconnect replaces it)."""
+
+    session: str
+    connected_at: datetime
 
 
 class PhoneRefused(Exception):
@@ -274,6 +297,39 @@ async def _connect(
     if replaced is not None:
         await _log_out_quietly(mtproto, replaced)
     return await view(db, user_id)
+
+
+async def active_session(db: AsyncSession, vault: Vault, user_id: uuid.UUID) -> ActiveSession:
+    """The operator's listener connection, opened for a call to Telegram. Raises
+    ListenerNotConnected, or ListenerExpired when it expired or can't be opened."""
+    row = await _connection(db, user_id)
+    if row is None:
+        raise ListenerNotConnected
+    if row.status != ListenerState.ACTIVE.value:
+        raise ListenerExpired
+    session = _opened(vault, row)
+    if session is None:
+        raise ListenerExpired
+    return ActiveSession(session, row.connected_at)
+
+
+async def record_expired(
+    db: AsyncSession, user_id: uuid.UUID, connected_at: datetime, reason: str
+) -> None:
+    """Telegram ended the session connected at `connected_at`: the connection is expired
+    until the operator logs in again. Only that session's connection, and only once (a
+    reconnect meanwhile is not marked with what the old session showed)."""
+    await db.execute(
+        update(ListenerConnection)
+        .where(
+            ListenerConnection.user_id == user_id,
+            ListenerConnection.connected_at == connected_at,
+            ListenerConnection.status == ListenerState.ACTIVE.value,
+        )
+        .values(status=ListenerState.EXPIRED.value, expired_at=datetime.now(UTC), last_error=reason)
+    )
+    await db.commit()
+    logger.info("listener connection expired")
 
 
 async def cancel_login(db: AsyncSession, user_id: uuid.UUID) -> None:

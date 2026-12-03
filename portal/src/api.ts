@@ -57,6 +57,22 @@ export type Listener = {
   login: { step: "code" | "password"; phone: string; expires_at: string } | null;
 };
 
+export type ApprovalMode = "manual" | "auto_when_clean";
+
+/** A channel or group the listener account is in (or was, when `joined` is false). */
+export type ListenedChannel = {
+  chat_id: number;
+  title: string;
+  username: string | null;
+  kind: "channel" | "group";
+  joined: boolean;
+  listening: boolean;
+  approval_mode: ApprovalMode;
+};
+
+/** What the operator changes on a listened channel. */
+export type ListenedChannelChanges = { listening?: boolean; approval_mode?: ApprovalMode };
+
 export type TelegramLoginData = Record<string, string | number>;
 
 export class ApiError extends Error {
@@ -161,6 +177,16 @@ export const api = {
     request<void>("/api/listener/login", {
       method: "DELETE",
       headers: { "X-CSRF-Token": csrfToken },
+    }),
+
+  /** Read live from Telegram each time: the refresh after joining a channel. */
+  listenedChannels: () => request<{ channels: ListenedChannel[] }>("/api/listener/channels"),
+
+  updateListenedChannel: (csrfToken: string, chatId: number, changes: ListenedChannelChanges) =>
+    request<ListenedChannel>(`/api/listener/channels/${chatId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      body: JSON.stringify(changes),
     }),
 
   disconnectListener: (csrfToken: string) =>

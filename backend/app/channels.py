@@ -8,11 +8,11 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Channel
+from app.models import Channel, ListenedChannel
 from app.telegram.client import TelegramClient, TelegramError
 
 UNREACHABLE = (
@@ -122,6 +122,13 @@ async def register(
         )
         .on_conflict_do_nothing(index_elements=[Channel.user_id, Channel.chat_id])
         .returning(Channel)
+    )
+    # A destination channel is never listened to: the listener would pick up the bot's
+    # own posts and auto-publish them again.
+    await db.execute(
+        update(ListenedChannel)
+        .where(ListenedChannel.user_id == user_id, ListenedChannel.chat_id == chat["id"])
+        .values(listening=False)
     )
     await db.commit()
     if row is None:

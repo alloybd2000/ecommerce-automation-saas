@@ -293,6 +293,17 @@ class Portal:
             "/api/listener/login", headers={"X-CSRF-Token": self.csrf_token}
         )
 
+    async def listened_channels(self) -> httpx.Response:
+        return await self.http.get("/api/listener/channels")
+
+    async def set_listened_channel(self, chat_id: int, **changes: Any) -> httpx.Response:
+        """Switch listening on or off (`listening`), or set the `approval_mode`."""
+        return await self.http.put(
+            f"/api/listener/channels/{chat_id}",
+            json=changes,
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+
     async def disconnect_listener(self) -> httpx.Response:
         return await self.http.delete("/api/listener", headers={"X-CSRF-Token": self.csrf_token})
 

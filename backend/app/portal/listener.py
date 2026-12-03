@@ -8,10 +8,18 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict
 
-from app.listener import connection
+from app.listener import channels, connection
+from app.listener.channels import ApprovalMode, ListenedChannelView
 from app.listener.connection import ListenerView
-from app.listener.mtproto import LoginRefused, Mtproto, MtprotoUnavailable, TelegramUnreachable
+from app.listener.mtproto import (
+    LoginRefused,
+    Mtproto,
+    MtprotoUnavailable,
+    Refusal,
+    TelegramUnreachable,
+)
 from app.portal.api import CsrfProtectedSession, CurrentSession, Db, require_json
 from app.vault import Vault, VaultLocked
 
@@ -36,11 +44,24 @@ def _deps(request: Request) -> tuple[Vault, Mtproto]:
 
 
 async def _answer(step: Awaitable[ListenerView]) -> dict[str, Any]:
-    """Run a login step, turning what can go wrong into answers for the operator."""
+    return _listener_json(await _run(step))
+
+
+async def _run[T](step: Awaitable[T]) -> T:
+    """Run a step that may call Telegram, turning what can go wrong into answers for the
+    operator."""
     try:
-        return _listener_json(await step)
+        return await step
     except LoginRefused as refused:
-        raise HTTPException(status_code=422, detail=refused.reason) from refused
+        # A session that ended needs a new login, not a corrected input.
+        status = 409 if refused.refusal is Refusal.SESSION_ENDED else 422
+        raise HTTPException(status_code=status, detail=refused.reason) from refused
+    except connection.ListenerUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.reason) from error
+    except channels.ChannelNotFound as error:
+        raise HTTPException(status_code=404, detail=error.reason) from error
+    except (channels.NotJoined, channels.IsDestination) as error:
+        raise HTTPException(status_code=409, detail=error.reason) from error
     except connection.PhoneRefused as refused:
         raise HTTPException(status_code=422, detail=refused.reason) from refused
     except (connection.LoginNotStarted, connection.AccountTaken) as error:
@@ -102,6 +123,53 @@ async def cancel_login(db: Db, session: CsrfProtectedSession) -> None:
 async def disconnect(request: Request, db: Db, session: CsrfProtectedSession) -> None:
     vault, mtproto = _deps(request)
     await connection.disconnect(db, vault, mtproto, session.user_id)
+
+
+@router.get("/channels")
+async def list_listened_channels(
+    request: Request, db: Db, session: CurrentSession
+) -> dict[str, Any]:
+    vault, mtproto = _deps(request)
+    found = await _run(channels.list_channels(db, vault, mtproto, session.user_id))
+    return {"channels": [_channel_json(view) for view in found]}
+
+
+class ChannelChanges(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    listening: bool | None = None
+    approval_mode: ApprovalMode | None = None
+
+
+@router.put("/channels/{chat_id}", dependencies=[Depends(require_json)])
+async def update_listened_channel(
+    request: Request, db: Db, session: CsrfProtectedSession, chat_id: int, body: ChannelChanges
+) -> dict[str, Any]:
+    vault, mtproto = _deps(request)
+    view = await _run(
+        channels.update_channel(
+            db,
+            vault,
+            mtproto,
+            session.user_id,
+            chat_id,
+            listening=body.listening,
+            approval_mode=body.approval_mode,
+        )
+    )
+    return _channel_json(view)
+
+
+def _channel_json(view: ListenedChannelView) -> dict[str, Any]:
+    return {
+        "chat_id": view.chat_id,
+        "title": view.title,
+        "username": view.username,
+        "kind": view.kind.value,
+        "joined": view.joined,
+        "listening": view.listening,
+        "approval_mode": view.approval_mode.value,
+    }
 
 
 def _when(at: datetime | None) -> str | None:

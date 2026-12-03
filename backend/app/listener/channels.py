@@ -1,0 +1,199 @@
+"""Listened channels: which of the chats the operator's listener account is in get
+listened to, and with which approval mode.
+
+The account's chats are read live from Telegram each time; only chats the operator has set
+something on are stored (a personal account's other chats are none of the system's
+business). The operator's own destination channels are never offered, so that
+auto-publish can't feed on its own posts.
+"""
+
+import uuid
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.listener import connection
+from app.listener.mtproto import ChatKind, Dialog, LoginRefused, Mtproto, Refusal
+from app.models import Channel, ListenedChannel
+from app.vault import Vault
+
+
+class ApprovalMode(StrEnum):
+    MANUAL = "manual"
+    AUTO_WHEN_CLEAN = "auto_when_clean"
+
+
+class ChannelNotFound(Exception):
+    reason = "The listener account isn't in that chat."
+
+
+class NotJoined(Exception):
+    reason = (
+        "The listener account is not in this channel any more. Join it in Telegram, then "
+        "switch listening on."
+    )
+
+
+class IsDestination(Exception):
+    reason = (
+        "This is one of your destination channels: listening to it would republish your own posts."
+    )
+
+
+@dataclass(frozen=True)
+class ListenedChannelView:
+    chat_id: int
+    title: str
+    username: str | None
+    kind: ChatKind
+    # Whether the listener account is in the chat now.
+    joined: bool
+    listening: bool
+    approval_mode: ApprovalMode
+
+
+@dataclass(frozen=True)
+class _AccountChats:
+    """The channels and groups the listener account is in, without the operator's
+    destination channels, and those destination channels' chat IDs."""
+
+    chats: dict[int, Dialog]
+    destinations: set[int]
+
+
+async def _account_chats(
+    db: AsyncSession, vault: Vault, mtproto: Mtproto, user_id: uuid.UUID
+) -> _AccountChats:
+    """Read the listener account's chats from Telegram. A session Telegram has ended
+    marks the connection expired. Raises ListenerUnavailable, LoginRefused
+    (SESSION_ENDED), TelegramUnreachable, MtprotoUnavailable."""
+    active = await connection.active_session(db, vault, user_id)
+    destinations = set(await db.scalars(select(Channel.chat_id).where(Channel.user_id == user_id)))
+    await db.commit()
+    try:
+        dialogs = await mtproto.list_dialogs(active.session)
+    except LoginRefused as refused:
+        if refused.refusal is Refusal.SESSION_ENDED:
+            await connection.record_expired(db, user_id, active.connected_at, refused.reason)
+        raise
+    chats = {
+        dialog.chat_id: dialog
+        for dialog in dialogs
+        if dialog.kind is not ChatKind.PRIVATE and dialog.chat_id not in destinations
+    }
+    return _AccountChats(chats, destinations)
+
+
+async def _stored(db: AsyncSession, user_id: uuid.UUID) -> dict[int, ListenedChannel]:
+    rows = await db.scalars(
+        select(ListenedChannel)
+        .where(ListenedChannel.user_id == user_id)
+        .execution_options(populate_existing=True)
+    )
+    return {row.chat_id: row for row in rows}
+
+
+def _as_listed(dialog: Dialog) -> dict[str, Any]:
+    """What is stored of a chat as Telegram lists it."""
+    return {"title": dialog.title[:255], "username": dialog.username, "kind": dialog.kind.value}
+
+
+def _refresh_from(row: ListenedChannel, dialog: Dialog) -> None:
+    """Keep the stored title, username and kind as Telegram lists them now."""
+    for name, value in _as_listed(dialog).items():
+        setattr(row, name, value)
+
+
+def _view(chat_id: int, dialog: Dialog | None, row: ListenedChannel | None) -> ListenedChannelView:
+    if dialog is not None:
+        title, username, kind = dialog.title[:255], dialog.username, dialog.kind
+    else:
+        assert row is not None
+        title, username, kind = row.title, row.username, ChatKind(row.kind)
+    return ListenedChannelView(
+        chat_id,
+        title,
+        username,
+        kind,
+        joined=dialog is not None,
+        listening=row.listening if row is not None else False,
+        approval_mode=ApprovalMode(row.approval_mode) if row is not None else ApprovalMode.MANUAL,
+    )
+
+
+async def list_channels(
+    db: AsyncSession, vault: Vault, mtproto: Mtproto, user_id: uuid.UUID
+) -> list[ListenedChannelView]:
+    """The account's channels and groups with their settings, and stored ones the account
+    has left (listed as not joined, and no longer listened to). Listened ones first, then
+    by title."""
+    account = await _account_chats(db, vault, mtproto, user_id)
+    stored = await _stored(db, user_id)
+    for chat_id, row in stored.items():
+        if chat_id in account.chats:
+            _refresh_from(row, account.chats[chat_id])
+        else:
+            # Left: rejoining takes switching it on again.
+            row.listening = False
+    await db.commit()
+    views = [
+        _view(chat_id, dialog, stored.get(chat_id)) for chat_id, dialog in account.chats.items()
+    ]
+    views += [
+        _view(chat_id, None, row)
+        for chat_id, row in stored.items()
+        if chat_id not in account.chats and chat_id not in account.destinations
+    ]
+    return sorted(views, key=lambda v: (not v.listening, v.title.casefold(), v.chat_id))
+
+
+async def update_channel(
+    db: AsyncSession,
+    vault: Vault,
+    mtproto: Mtproto,
+    user_id: uuid.UUID,
+    chat_id: int,
+    *,
+    listening: bool | None = None,
+    approval_mode: ApprovalMode | None = None,
+) -> ListenedChannelView:
+    """Switch listening on or off, or set the approval mode. Raises IsDestination,
+    ChannelNotFound, NotJoined (switching on a chat the account has left), and what
+    reading the account's chats raises."""
+    account = await _account_chats(db, vault, mtproto, user_id)
+    if chat_id in account.destinations:
+        raise IsDestination
+    dialog = account.chats.get(chat_id)
+    row = (await _stored(db, user_id)).get(chat_id)
+    if dialog is None and row is None:
+        raise ChannelNotFound
+    if dialog is None and listening:
+        raise NotJoined
+    if row is None:
+        assert dialog is not None
+        # Two changes to a new chat at once both get here: one row, both changes on it.
+        await db.execute(
+            insert(ListenedChannel)
+            .values(id=uuid.uuid4(), user_id=user_id, chat_id=chat_id, **_as_listed(dialog))
+            .on_conflict_do_nothing(
+                index_elements=[ListenedChannel.user_id, ListenedChannel.chat_id]
+            )
+        )
+        row = await db.scalar(
+            select(ListenedChannel)
+            .where(ListenedChannel.user_id == user_id, ListenedChannel.chat_id == chat_id)
+            .with_for_update()
+        )
+        assert row is not None
+    if dialog is not None:
+        _refresh_from(row, dialog)
+    if listening is not None:
+        row.listening = listening
+    if approval_mode is not None:
+        row.approval_mode = approval_mode.value
+    await db.commit()
+    return _view(chat_id, dialog, row)

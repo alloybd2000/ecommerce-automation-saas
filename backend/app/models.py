@@ -4,6 +4,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -333,3 +335,30 @@ class ListenerLogin(Base):
     # app.listener.connection.LoginStep (code / password)
     step: Mapped[str] = mapped_column(String(16))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ListenedChannel(Base):
+    """A master channel (or group) the operator has chosen settings for: listening on or
+    off, and its approval mode. Rows exist only for chats the operator has set something
+    on; the rest of the account's chats are listed live from Telegram and not stored."""
+
+    __tablename__ = "listened_channels"
+    __table_args__ = (UniqueConstraint("user_id", "chat_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # The Bot API's chat ID: stable when the title or username changes.
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    # As Telegram last listed them (shown while the account is no longer in the chat).
+    title: Mapped[str] = mapped_column(String(255))
+    username: Mapped[str | None] = mapped_column(String(64))
+    # app.listener.mtproto.ChatKind (channel / group; never private)
+    kind: Mapped[str] = mapped_column(String(16))
+    listening: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    # app.listener.channels.ApprovalMode (manual / auto_when_clean)
+    approval_mode: Mapped[str] = mapped_column(String(32), server_default="manual")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

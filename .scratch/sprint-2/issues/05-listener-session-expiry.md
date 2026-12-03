@@ -10,3 +10,7 @@
 - [ ] Alert in the operator chat: "Your listener connection (‹account›) stopped working: ‹reason›. Reconnect it in the portal → Listener." One alert per expiry; connecting again resets it.
 - [ ] An Expired connection's client is stopped; the portal shows Expired with Reconnect, which runs the login steps from ticket 02 and keeps the listened channels.
 - [ ] Tests (fake MTProto raising errors): revoked session → one alert, status Expired, no more forwards; second error → no second alert; reconnect → listening resumes and a later expiry alerts again; network error → reconnect, no alert.
+
+## Comments
+
+**2026-12-04 (from ticket 03):** `connection.record_expired(db, user_id, connected_at, reason)` already exists: the atomic Active → Expired step, guarded by `connected_at`. Listing channels with a session Telegram ended calls it, and the portal shows Reconnect. This ticket adds the single alert (`alerted_at` is on the table, unused), and detection in the running listener. Telethon's auth errors already map to `Refusal.SESSION_ENDED` in `telethon_mtproto._refusal`.

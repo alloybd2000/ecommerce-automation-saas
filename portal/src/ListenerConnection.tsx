@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ApiError, api, type ConnectionStatus, type Listener } from "./api";
+import { ListenedChannels } from "./ListenedChannels";
 import {
   Alert,
   Badge,
@@ -215,6 +216,7 @@ export function ListenerConnection({ csrfToken }: { csrfToken: string }) {
           {error && <Alert tone="error">{error}</Alert>}
         </div>
       )}
+      {listener?.status === "active" && <ListenedChannels csrfToken={csrfToken} onListenerChanged={load} />}
     </Card>
   );
 }

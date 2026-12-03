@@ -10,7 +10,9 @@ from telethon.sessions import StringSession
 
 from app.listener.mtproto import (
     Account,
+    ChatKind,
     CodeSent,
+    Dialog,
     LoginRefused,
     MtprotoUnavailable,
     PasswordNeeded,
@@ -73,6 +75,12 @@ class TelethonMtproto:
             user = await client.sign_in(password=password)
             return SignedIn(client.session.save(), _account(user))
 
+    async def list_dialogs(self, session: str) -> list[Dialog]:
+        async with self._client(session) as client:
+            if not await client.is_user_authorized():
+                raise LoginRefused(Refusal.SESSION_ENDED)
+            return [_dialog(dialog) async for dialog in client.iter_dialogs()]
+
     async def log_out(self, session: str) -> None:
         async with self._client(session) as client:
             await client.log_out()
@@ -83,8 +91,31 @@ def _account(user: Any) -> Account:
     return Account(user.id, name or str(user.id), user.username)
 
 
+def _dialog(dialog: Any) -> Dialog:
+    # A supergroup is both a channel and a group to Telethon: a group here.
+    if dialog.is_group:
+        kind = ChatKind.GROUP
+    elif dialog.is_channel:
+        kind = ChatKind.CHANNEL
+    else:
+        kind = ChatKind.PRIVATE
+    # Telethon's dialog ID is the "marked" peer ID: the Bot API's chat ID.
+    return Dialog(
+        dialog.id, dialog.name or str(dialog.id), getattr(dialog.entity, "username", None), kind
+    )
+
+
 def _refusal(error: Exception) -> LoginRefused:
     match error:
+        case (
+            errors.AuthKeyUnregisteredError()
+            | errors.SessionRevokedError()
+            | errors.SessionExpiredError()
+            | errors.UserDeactivatedError()
+            | errors.UserDeactivatedBanError()
+            | errors.AuthKeyDuplicatedError()
+        ):
+            return LoginRefused(Refusal.SESSION_ENDED)
         case errors.PhoneNumberInvalidError():
             return LoginRefused(Refusal.PHONE_INVALID)
         case errors.PhoneNumberBannedError():

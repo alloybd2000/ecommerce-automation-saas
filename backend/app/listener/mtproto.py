@@ -24,6 +24,25 @@ class Account:
     username: str | None
 
 
+class ChatKind(StrEnum):
+    CHANNEL = "channel"
+    # Basic groups and supergroups.
+    GROUP = "group"
+    # Private chats with people and bots.
+    PRIVATE = "private"
+
+
+@dataclass(frozen=True)
+class Dialog:
+    """A chat the account is in. `chat_id` is in the Bot API's form (-100… for channels
+    and supergroups), so it compares with destination channels' chat IDs."""
+
+    chat_id: int
+    title: str
+    username: str | None
+    kind: ChatKind
+
+
 @dataclass(frozen=True)
 class CodeSent:
     """Telegram sent a login code. `session` must be used for the next step."""
@@ -54,6 +73,9 @@ class Refusal(StrEnum):
     CODE_EXPIRED = "code_expired"
     WRONG_PASSWORD = "wrong_password"
     FLOOD_WAIT = "flood_wait"
+    # The session no longer works: logged out from another device, revoked, or the
+    # account deactivated or banned.
+    SESSION_ENDED = "session_ended"
     OTHER = "other"
 
 
@@ -67,11 +89,16 @@ _REASONS = {
     Refusal.WRONG_CODE: "That code is wrong. Enter the latest code Telegram sent you.",
     Refusal.CODE_EXPIRED: "That code has expired. Enter your phone number again for a new one.",
     Refusal.WRONG_PASSWORD: "That 2FA password is wrong.",
+    Refusal.SESSION_ENDED: (
+        "Telegram ended this account's session (logged out, revoked or banned). "
+        "Log in again to reconnect."
+    ),
 }
 
 
 class LoginRefused(Exception):
-    """Telegram refused a login step. `reason` is written for the operator."""
+    """Telegram refused a login step, or a call with a session that no longer works
+    (SESSION_ENDED). `reason` is written for the operator."""
 
     def __init__(self, refusal: Refusal, *, wait_seconds: int = 0, detail: str = "") -> None:
         self.refusal = refusal
@@ -108,6 +135,10 @@ class Mtproto(Protocol):
     ) -> SignedIn | PasswordNeeded: ...
 
     async def sign_in_with_password(self, session: str, password: str) -> SignedIn: ...
+
+    async def list_dialogs(self, session: str) -> list[Dialog]:
+        """Every chat the account is in."""
+        ...
 
     async def log_out(self, session: str) -> None:
         """End the session on Telegram, so the string no longer works anywhere."""

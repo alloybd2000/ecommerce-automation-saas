@@ -11,7 +11,9 @@ from dataclasses import dataclass, field
 
 from app.listener.mtproto import (
     Account,
+    ChatKind,
     CodeSent,
+    Dialog,
     LoginRefused,
     MtprotoUnavailable,
     PasswordNeeded,
@@ -26,6 +28,8 @@ class FakeAccount:
     phone: str
     account: Account
     password: str | None = None
+    # The chats the account is in, as Telegram lists them.
+    dialogs: list[Dialog] = field(default_factory=list)
 
 
 @dataclass
@@ -61,6 +65,34 @@ class FakeMtproto:
         account = Account(telegram_user_id, name, username)
         self.accounts[phone] = FakeAccount(phone, account, password)
         return account
+
+    def join(
+        self,
+        phone: str,
+        chat_id: int,
+        title: str,
+        *,
+        username: str | None = None,
+        kind: ChatKind = ChatKind.CHANNEL,
+    ) -> None:
+        """The account joins a chat (in the Telegram app)."""
+        self.accounts[phone].dialogs.append(Dialog(chat_id, title, username, kind))
+
+    def leave(self, phone: str, chat_id: int) -> None:
+        dialogs = self.accounts[phone].dialogs
+        dialogs[:] = [d for d in dialogs if d.chat_id != chat_id]
+
+    def rename(self, phone: str, chat_id: int, title: str, username: str | None = None) -> None:
+        dialogs = self.accounts[phone].dialogs
+        dialogs[:] = [
+            Dialog(d.chat_id, title, username, d.kind) if d.chat_id == chat_id else d
+            for d in dialogs
+        ]
+
+    def end_sessions(self) -> None:
+        """Every session stops working, as when the account logs them out in Telegram."""
+        for session in self.sessions.values():
+            session.logged_out = True
 
     def code_for(self, phone: str) -> str:
         """The latest login code sent to the phone (what the operator reads in Telegram)."""
@@ -123,6 +155,13 @@ class FakeMtproto:
         state.awaiting_password = False
         state.signed_in = True
         return SignedIn(session, account.account)
+
+    async def list_dialogs(self, session: str) -> list[Dialog]:
+        self._call()
+        state = self.sessions[session]
+        if not state.signed_in or state.logged_out:
+            raise LoginRefused(Refusal.SESSION_ENDED)
+        return list(self.accounts[state.phone].dialogs)
 
     async def log_out(self, session: str) -> None:
         self._call()
