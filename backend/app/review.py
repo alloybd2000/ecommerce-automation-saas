@@ -27,9 +27,10 @@ from app.links.merchants import MerchantAdapter, enabled_adapters
 from app.links.summary import link_summary
 from app.log import log_context
 from app.models import Draft, ListenedChannel
+from app.publishing_settings import ApprovalMode
 from app.telegram import tasks as telegram_tasks
 from app.telegram.client import TelegramClient, TelegramError
-from app.telegram.updates import ButtonPress
+from app.telegram.updates import ButtonPress, ForwardedContent
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +114,9 @@ async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> 
             expander=dependencies["link_expander"],
         )
         await converter.convert(uuid.UUID(draft_id), adapters)
-        await _show_for_review(sessionmaker, telegram, uuid.UUID(draft_id), adapters)
+        await _show_for_review(
+            sessionmaker, telegram, dependencies["jobs"], uuid.UUID(draft_id), adapters
+        )
 
 
 async def _acknowledge(
@@ -141,12 +144,13 @@ async def _acknowledge(
 async def _show_for_review(
     sessionmaker: async_sessionmaker[AsyncSession],
     telegram: TelegramClient,
+    jobs: Jobs,
     draft_id: uuid.UUID,
     adapters: Sequence[MerchantAdapter],
 ) -> None:
     """Show the converted draft: its preview, then the summary with the review buttons,
     and the draft is ready. Each step is recorded once done, so a retry of the job does
-    not repeat it."""
+    not repeat it. A clean draft in auto mode publishes at once instead, unshown."""
     async with sessionmaker() as session:
         draft = await session.get(Draft, draft_id, with_for_update=True)
         if draft is None or draft.status != drafts.DraftStatus.CONVERTING:
@@ -155,6 +159,9 @@ async def _show_for_review(
         with log_context(operator_id=draft.user_id):
             links = await link_results(session, draft.id)
             content = converted_content(draft, links)
+            failed = has_failed_links(links)
+            if await _auto_publish(session, telegram, jobs, draft, content, failed=failed):
+                return
             if not draft.preview_message_ids:
                 draft.preview_message_ids = await drafts.send_post(telegram, chat_id, content)
                 draft.publishable_content = content.to_json()
@@ -169,7 +176,6 @@ async def _show_for_review(
                 await session.commit()
                 logger.info("preview updated")
                 await session.refresh(draft, with_for_update=True)
-            failed = has_failed_links(links)
             lines = [*await _picked_up_from(session, draft), *link_summary(links, adapters)]
             if draft.summary_message_id is not None and not await _edit_summary(
                 telegram, draft, lines, failed_links=failed
@@ -192,14 +198,59 @@ async def _show_for_review(
                 logger.info("review summary sent")
 
 
+async def _auto_publish(
+    session: AsyncSession,
+    telegram: TelegramClient,
+    jobs: Jobs,
+    draft: Draft,
+    content: ForwardedContent,
+    *,
+    failed: bool,
+) -> bool:
+    """Publish a draft at once, with no preview or review, if it is in auto mode and
+    clean: no failed links, and within Telegram's limits. Only before it was ever shown
+    (a draft retried from review stays in review). False when it goes to review."""
+    if (
+        draft.approval_mode != ApprovalMode.AUTO_WHEN_CLEAN
+        or failed
+        or not drafts.fits_telegram(content)
+        or draft.preview_message_ids
+        or draft.summary_message_id is not None
+    ):
+        return False
+    draft.publishable_content = content.to_json()
+    if not await publishing.start(session, draft):
+        logger.info("auto mode, but no destination channels: shown for review")
+        return False
+    title = await _listened_title(session, draft)
+    draft.auto_published_from = title if title is not None else "your forward"
+    if draft.ack_message_id is not None:
+        # The result line will be all the operator sees of this draft.
+        with telegram_tasks.permanent_errors_ignored("acknowledgement not deleted"):
+            await telegram.delete_message(draft.operator_chat_id, draft.ack_message_id)
+        draft.ack_message_id = None
+    await session.commit()
+    # If this is lost, startup and /tick queue publishing again (resume_interrupted).
+    await jobs.defer_publish(draft.id)
+    logger.info("auto-publishing")
+    return True
+
+
 async def _picked_up_from(session: AsyncSession, draft: Draft) -> list[str]:
     """ "From ‹listened channel›" for a draft the listener picked up; nothing otherwise."""
-    if draft.listened_channel_id is None:
-        return []
-    title = await session.scalar(
-        select(ListenedChannel.title).where(ListenedChannel.id == draft.listened_channel_id)
-    )
+    title = await _listened_title(session, draft)
     return [f"From {title}"] if title else []
+
+
+async def _listened_title(session: AsyncSession, draft: Draft) -> str | None:
+    if draft.listened_channel_id is None:
+        return None
+    return await session.scalar(
+        select(ListenedChannel.title).where(
+            ListenedChannel.id == draft.listened_channel_id,
+            ListenedChannel.user_id == draft.user_id,
+        )
+    )
 
 
 async def _edit_summary(

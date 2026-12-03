@@ -59,6 +59,12 @@ export type Listener = {
 
 export type ApprovalMode = "manual" | "auto_when_clean";
 
+export type PublishingSettings = {
+  manual_forward_approval_mode: ApprovalMode;
+  /** Catch-up after downtime picks up missed posts at most this many minutes old. */
+  catch_up_minutes: number;
+};
+
 /** A channel or group the listener account is in (or was, when `joined` is false). */
 export type ListenedChannel = {
   chat_id: number;
@@ -184,6 +190,15 @@ export const api = {
 
   updateListenedChannel: (csrfToken: string, chatId: number, changes: ListenedChannelChanges) =>
     request<ListenedChannel>(`/api/listener/channels/${chatId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      body: JSON.stringify(changes),
+    }),
+
+  publishingSettings: () => request<PublishingSettings>("/api/publishing-settings"),
+
+  updatePublishingSettings: (csrfToken: string, changes: Partial<PublishingSettings>) =>
+    request<PublishingSettings>("/api/publishing-settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
       body: JSON.stringify(changes),

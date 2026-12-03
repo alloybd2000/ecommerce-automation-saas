@@ -9,7 +9,6 @@ auto-publish can't feed on its own posts.
 
 import uuid
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -18,14 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.listener.mtproto import ChatKind, Dialog
 from app.models import Channel, ListenedChannel
+from app.publishing_settings import ApprovalMode
 
 if TYPE_CHECKING:
     from app.listener.runtime import Listener
-
-
-class ApprovalMode(StrEnum):
-    MANUAL = "manual"
-    AUTO_WHEN_CLEAN = "auto_when_clean"
 
 
 class ChannelNotFound(Exception):

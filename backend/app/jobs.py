@@ -134,6 +134,22 @@ class Jobs:
             callback_query_id=callback_query_id, notice=notice
         )
 
+    async def defer_auto_result(
+        self,
+        draft_id: uuid.UUID,
+        chat_id: int,
+        text: str,
+        *,
+        content: dict[str, Any] | None = None,
+        step: str = "preview",
+    ) -> None:
+        """The result of an auto-published draft (with its preview first, given
+        `content`). One waiting job per draft and step: queued twice, sent once."""
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "auto_result", queueing_lock=f"auto_result:{draft_id}:{step}"
+            ).defer_async(draft_id=str(draft_id), chat_id=chat_id, text=text, content=content)
+
     async def defer_edit_message(self, chat_id: int, message_id: int, text: str) -> None:
         await self._app.configure_task("edit_message").defer_async(
             chat_id=chat_id, message_id=message_id, text=text

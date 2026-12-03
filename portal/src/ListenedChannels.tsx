@@ -136,10 +136,7 @@ export function ListenedChannels({
                 className="h-8 rounded-lg border-0 bg-surface px-2 text-sm text-fg ring-1 ring-inset ring-line-strong disabled:opacity-50"
               >
                 <option value="manual">Manual review</option>
-                {/* Auto-publish takes effect in ticket 08. */}
-                <option value="auto_when_clean" disabled>
-                  Auto-publish when clean (coming soon)
-                </option>
+                <option value="auto_when_clean">Auto-publish when clean</option>
               </select>
               <Switch
                 checked={channel.listening}

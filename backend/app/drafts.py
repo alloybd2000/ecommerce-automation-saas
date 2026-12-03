@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Draft, TelegramUpdate
+from app.publishing_settings import ApprovalMode
 from app.telegram.client import TelegramClient
 from app.telegram.updates import ForwardedContent
 
@@ -64,6 +65,7 @@ async def record_forward(
     operator_chat_id: int,
     content: ForwardedContent,
     dedup_window: timedelta,
+    approval_mode: ApprovalMode,
     listened_channel_id: uuid.UUID | None = None,
 ) -> tuple[uuid.UUID, str] | None:
     """Store a forwarded post as a draft and return its ID and status.
@@ -88,6 +90,7 @@ async def record_forward(
         forwarded_content=content.to_json(),
         status=DraftStatus.CONVERTING,
         listened_channel_id=listened_channel_id,
+        approval_mode=approval_mode,
     )
     session.add(draft)
     await session.flush()
@@ -106,6 +109,7 @@ async def record_album_part(
     message_id: int,
     content: ForwardedContent,
     dedup_window: timedelta,
+    approval_mode: ApprovalMode,
     listened_channel_id: uuid.UUID | None = None,
 ) -> uuid.UUID | None:
     """Add one part of a forwarded album to the operator's collecting draft for its media
@@ -130,6 +134,7 @@ async def record_album_part(
             forwarded_content={},
             status=DraftStatus.COLLECTING,
             media_group_id=media_group_id,
+            approval_mode=approval_mode,
         )
         .on_conflict_do_nothing(
             index_elements=[Draft.user_id, Draft.media_group_id],
@@ -154,10 +159,24 @@ async def record_album_part(
     ]
     draft.last_part_at = datetime.now(UTC)
     if listened_channel_id is not None and draft.listened_channel_id is None:
+        # A listened part arriving after a part that wasn't matched: the album is listened.
         draft.listened_channel_id = listened_channel_id
+        draft.approval_mode = approval_mode
     await _link_update(session, update_id, draft.id)
     await session.commit()
     return draft.id
+
+
+# Telegram's limits on a post's text: as a caption (with media), and as a message.
+CAPTION_LIMIT = 1024
+TEXT_LIMIT = 4096
+
+
+def fits_telegram(content: ForwardedContent) -> bool:
+    """The post's text is within Telegram's limit (counted in UTF-16 units, as Telegram
+    does): a longer one would be refused by every channel."""
+    length = len((content.text or "").encode("utf-16-le")) // 2
+    return length <= (CAPTION_LIMIT if content.media else TEXT_LIMIT)
 
 
 async def send_post(telegram: TelegramClient, chat_id: int, content: ForwardedContent) -> list[int]:

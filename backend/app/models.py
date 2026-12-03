@@ -111,6 +111,12 @@ class Draft(Base):
     listened_channel_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("listened_channels.id", ondelete="SET NULL")
     )
+    # app.publishing_settings.ApprovalMode, fixed when the draft is recorded: its listened
+    # channel's mode, or the operator's manual-forward mode.
+    approval_mode: Mapped[str] = mapped_column(String(32), server_default="manual")
+    # Set when the draft starts auto-publishing, unshown: where it came from, as its
+    # result line names it (the listened channel's title then, or "your forward").
+    auto_published_from: Mapped[str | None] = mapped_column(String(255))
     # The message under the preview with the review buttons, edited with the result.
     summary_message_id: Mapped[int | None] = mapped_column(BigInteger)
     # "Converting…", sent when work on the draft starts; deleted once the preview is up.
@@ -365,7 +371,7 @@ class ListenedChannel(Base):
     # app.listener.mtproto.ChatKind (channel / group; never private)
     kind: Mapped[str] = mapped_column(String(16))
     listening: Mapped[bool] = mapped_column(Boolean, server_default=false())
-    # app.listener.channels.ApprovalMode (manual / auto_when_clean)
+    # app.publishing_settings.ApprovalMode (manual / auto_when_clean)
     approval_mode: Mapped[str] = mapped_column(String(32), server_default="manual")
     # The latest of the chat's messages the listener has handled: catch-up after downtime
     # starts after it. Set to the chat's latest message when first switched on (no
@@ -411,3 +417,20 @@ class ListenerPickup(Base):
     # Each is matched once, so the operator forwarding the same post by hand later (from
     # their own account, also the listener) is not taken for the listener.
     matched: Mapped[int] = mapped_column(Integer, server_default="0")
+
+
+class PublishingSettings(Base):
+    """An operator's publishing settings. No row means every default."""
+
+    __tablename__ = "publishing_settings"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    # app.publishing_settings.ApprovalMode for posts the operator forwards by hand.
+    manual_forward_approval_mode: Mapped[str] = mapped_column(String(32), server_default="manual")
+    # Catch-up after downtime picks up missed posts at most this many minutes old.
+    catch_up_minutes: Mapped[int] = mapped_column(Integer, server_default="30")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

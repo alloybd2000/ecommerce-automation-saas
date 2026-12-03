@@ -5,7 +5,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
-from app import access_requests, albums, drafts, review
+from app import access_requests, albums, drafts, publishing_settings, review
 from app.identity import resolve_operator
 from app.jobs import Jobs
 from app.listener import pickups
@@ -80,6 +80,9 @@ async def telegram_webhook(
                 within=timedelta(seconds=settings.listener_pickup_match_seconds),
             )
             listened_channel_id = listened.listened_channel_id if listened else None
+            approval_mode = await publishing_settings.approval_mode_for(
+                session, user_id, listened_channel_id
+            )
             group = media_group_id(incoming.message)
             if group is not None:
                 await albums.receive_part(
@@ -92,6 +95,7 @@ async def telegram_webhook(
                     content=content,
                     operator_chat_id=operator_chat_id,
                     listened_channel_id=listened_channel_id,
+                    approval_mode=approval_mode,
                 )
                 await _delete_listener_copy(jobs, listened)
                 return {"ok": True}
@@ -103,6 +107,7 @@ async def telegram_webhook(
                 content=content,
                 dedup_window=dedup_window,
                 listened_channel_id=listened_channel_id,
+                approval_mode=approval_mode,
             )
             await _delete_listener_copy(jobs, listened)
             if recorded is None:

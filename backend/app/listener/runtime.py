@@ -23,6 +23,7 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import publishing_settings
 from app.config import Settings
 from app.jobs import Jobs
 from app.links.merchants import enabled_adapters
@@ -220,13 +221,15 @@ class Listener:
             delay = min(delay * 2, _MAX_BACKOFF_SECONDS)
 
     async def _catch_up(self, user_id: uuid.UUID, client: Client) -> None:
+        async with self._sessionmaker() as db:
+            window = (await publishing_settings.view(db, user_id)).catch_up_minutes
         await catch_up.catch_up(
             self._sessionmaker,
             self._jobs,
             client,
             user_id,
             self._forwarding,
-            window=timedelta(minutes=self._settings.listener_catch_up_minutes),
+            window=timedelta(minutes=window),
         )
 
     async def _on_post(self, user_id: uuid.UUID, client: Client, post: ChannelPost) -> None:

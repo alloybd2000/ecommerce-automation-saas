@@ -106,9 +106,6 @@ class Settings(DatabaseSettings):
     # latest forward attempt started at most this long ago; pickups are kept this long.
     listener_pickup_match_seconds: float = 10 * 60
     listener_pickup_keep_seconds: float = 24 * 60 * 60
-    # Catch-up after downtime picks up missed posts at most this old; older ones are
-    # counted and skipped. Becomes a publishing setting in ticket 08.
-    listener_catch_up_minutes: int = 30
     # The listener reconnects after this long at first, doubling up to 5 minutes.
     listener_reconnect_min_seconds: float = 1.0
 

@@ -14,6 +14,7 @@ from app.drafts import DraftStatus
 from app.jobs import Jobs, tasks
 from app.log import log_context
 from app.models import Draft
+from app.publishing_settings import ApprovalMode
 from app.telegram.updates import ForwardedContent, IncomingMessage
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ async def receive_part(
     media_group_id: str,
     content: ForwardedContent,
     operator_chat_id: int,
+    approval_mode: ApprovalMode,
     listened_channel_id: uuid.UUID | None = None,
 ) -> None:
     """Add a forwarded album part to its draft, and have the album closed once its parts
@@ -43,6 +45,7 @@ async def receive_part(
         content=content,
         dedup_window=timedelta(seconds=settings.telegram_update_dedup_window_seconds),
         listened_channel_id=listened_channel_id,
+        approval_mode=approval_mode,
     )
     if draft_id is None:
         logger.info("ignored redelivered album part")

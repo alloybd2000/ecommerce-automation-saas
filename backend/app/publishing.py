@@ -16,6 +16,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from typing import Any
 
 import procrastinate
 from sqlalchemy import func, select, update
@@ -28,6 +29,7 @@ from app.drafts import DraftStatus
 from app.jobs import MAX_RETRIES, Jobs, tasks
 from app.log import log_context
 from app.models import Channel, Delivery, Draft
+from app.telegram import tasks as telegram_tasks
 from app.telegram.client import TelegramClient, TelegramError
 from app.telegram.rate_limit import SendRateLimiter
 from app.telegram.updates import ForwardedContent
@@ -313,7 +315,10 @@ class _Publisher:
                 _Result(DeliveryStatus(r.status), r.last_error, r.channel_name) for r in rows
             ]
             outcome = _draft_outcome(results)
-            if draft.summary_message_id is not None:
+            if draft.auto_published_from is not None:
+                # Auto-published, never shown: the operator gets the result now.
+                await self._report_auto_published(draft, outcome, results)
+            elif draft.summary_message_id is not None:
                 # Queued before the draft goes, and retried on its own: showing the
                 # result never holds up deleting the draft.
                 await self.jobs.defer_edit_message(
@@ -325,6 +330,28 @@ class _Publisher:
         with log_context(status=outcome, sent=sent, channels=len(results)):
             logger.info("draft finished")
         return True
+
+    async def _report_auto_published(
+        self, draft: Draft, outcome: DraftStatus, results: list[_Result]
+    ) -> None:
+        """Delivered everywhere: one result line. Otherwise the preview and the result, as
+        visible as a reviewed draft's (without buttons: the draft is finished)."""
+        content = ForwardedContent.from_json(
+            draft.publishable_content or draft.processed_content or draft.forwarded_content
+        )
+        if outcome == DraftStatus.PUBLISHED:
+            text = (
+                f"✅ Auto-published {_first_line(content)} from {draft.auto_published_from} "
+                f"→ {len(results)}/{_channels(len(results))}"
+            )
+            await self.jobs.defer_auto_result(draft.id, draft.operator_chat_id, text)
+        else:
+            await self.jobs.defer_auto_result(
+                draft.id,
+                draft.operator_chat_id,
+                _report(outcome, results),
+                content=content.to_json(),
+            )
 
     async def _record_channel_status(self, channel_id: uuid.UUID, status: ChannelStatus) -> None:
         async with self.sessionmaker() as db:
@@ -355,6 +382,36 @@ class _Publisher:
         async with self.sessionmaker() as db:
             await db.execute(update(Delivery).where(Delivery.id == delivery_id).values(**values))
             await db.commit()
+
+
+def _first_line(content: ForwardedContent, limit: int = 60) -> str:
+    line = (content.text or "").strip().split("\n", 1)[0].strip()
+    if not line:
+        return "a post"
+    return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
+@tasks.task(name="auto_result", pass_context=True)
+async def auto_result_job(
+    context: procrastinate.JobContext,
+    draft_id: str,
+    chat_id: int,
+    text: str,
+    content: dict[str, Any] | None = None,
+) -> None:
+    """Tell the operator how an auto-published draft went: with its preview first when
+    `content` is given. Once the preview is sent (or refused for good), the result goes
+    on in a job of its own, so a retry doesn't send the preview again."""
+    telegram: TelegramClient = context.additional_context["telegram"]
+    jobs: Jobs = context.additional_context["jobs"]
+    with log_context(draft_id=draft_id):
+        if content is not None:
+            with telegram_tasks.permanent_errors_ignored("auto-publish preview not sent"):
+                await drafts.send_post(telegram, chat_id, ForwardedContent.from_json(content))
+            await jobs.defer_auto_result(uuid.UUID(draft_id), chat_id, text, step="result")
+            return
+        with telegram_tasks.permanent_errors_ignored("auto-publish result not sent"):
+            await telegram.send_message(chat_id, text, link_preview=False)
 
 
 def _draft_outcome(results: list[_Result]) -> DraftStatus:

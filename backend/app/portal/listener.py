@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from app.listener import channels, connection
-from app.listener.channels import ApprovalMode, ListenedChannelView
+from app.listener.channels import ListenedChannelView
 from app.listener.connection import ListenerState, ListenerView
 from app.listener.mtproto import (
     LoginRefused,
@@ -23,6 +23,7 @@ from app.listener.mtproto import (
 )
 from app.listener.runtime import Listener
 from app.portal.api import CsrfProtectedSession, CurrentSession, Db, require_json
+from app.publishing_settings import ApprovalMode
 from app.vault import Vault, VaultLocked
 
 router = APIRouter(prefix="/api/listener")

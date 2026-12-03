@@ -3,6 +3,7 @@ import { ApiError, api, type Me, type TelegramLoginData } from "./api";
 import { Channels } from "./Channels";
 import { DarazConnection } from "./DarazConnection";
 import { ListenerConnection } from "./ListenerConnection";
+import { PublishingSettings } from "./PublishingSettings";
 import { RequestAccess } from "./RequestAccess";
 import { TelegramLoginButton } from "./TelegramLoginButton";
 import { ThemeToggle } from "./theme";
@@ -91,6 +92,7 @@ export function App() {
         <DarazConnection csrfToken={state.me.csrf_token} />
         <Channels csrfToken={state.me.csrf_token} />
         <ListenerConnection csrfToken={state.me.csrf_token} />
+        <PublishingSettings csrfToken={state.me.csrf_token} />
       </main>
     </div>
   );
