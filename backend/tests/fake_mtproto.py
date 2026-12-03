@@ -107,6 +107,8 @@ class FakeMtproto:
     # the bot before the listener has heard back.
     during_forward: Any = None
     _listening: dict[str, Any] = field(default_factory=dict)
+    # Sessions whose live client is to lose its connection.
+    _dropped: set[str] = field(default_factory=set)
     _ids: Iterator[int] = field(default_factory=lambda: itertools.count(1))
     _update_ids: Iterator[int] = field(default_factory=lambda: itertools.count(900_000))
 
@@ -145,6 +147,14 @@ class FakeMtproto:
             Dialog(d.chat_id, title, username, d.kind) if d.chat_id == chat_id else d
             for d in dialogs
         ]
+
+    async def drop_connection(self, phone: str) -> None:
+        """The account's live client loses its connection to Telegram (a network drop):
+        its session still works. Returns once it has stopped listening."""
+        self._dropped.update(key for key in self._listening if self.sessions[key].phone == phone)
+        async with asyncio.timeout(2):
+            while self.listening(phone):  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
 
     def end_sessions(self) -> None:
         """Every session stops working, as when the account logs them out in Telegram."""
@@ -327,8 +337,12 @@ class FakeClient:
         self.fake._alive(self.session)
         self.fake._listening[self.session] = on_post
         try:
-            # Until the session ends (end_sessions, log_out: plain helpers, so polled).
+            # Until the session ends (end_sessions, log_out: plain helpers, so polled), or
+            # the connection drops.
             while not self.fake.sessions[self.session].logged_out:  # noqa: ASYNC110
+                if self.session in self.fake._dropped:
+                    self.fake._dropped.discard(self.session)
+                    raise TelegramUnreachable("connection lost")
                 await asyncio.sleep(0.01)
             raise LoginRefused(Refusal.SESSION_ENDED)
         finally:

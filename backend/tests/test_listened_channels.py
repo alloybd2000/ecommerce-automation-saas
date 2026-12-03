@@ -224,7 +224,8 @@ async def test_a_session_that_stopped_working_asks_to_log_in_again(
     # The card offers Reconnect instead of the list.
     assert listener["status"] == "expired"
     assert listener["expired_at"]
-    assert "log in again" in listener["last_error"].lower()
+    # What happened (the card and the alert say what to do).
+    assert "ended this account's session" in listener["last_error"]
 
 
 async def test_operators_see_and_change_only_their_own_channels(

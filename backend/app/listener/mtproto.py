@@ -110,8 +110,8 @@ _REASONS = {
     Refusal.CODE_EXPIRED: "That code has expired. Enter your phone number again for a new one.",
     Refusal.WRONG_PASSWORD: "That 2FA password is wrong.",
     Refusal.SESSION_ENDED: (
-        "Telegram ended this account's session (logged out, revoked or banned). "
-        "Log in again to reconnect."
+        "Telegram ended this account's session (logged out from another device, revoked, "
+        "or the account limited or banned)."
     ),
 }
 

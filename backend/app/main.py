@@ -14,6 +14,7 @@ from app.jobs import Jobs
 from app.links.conversion import MerchantPacer
 from app.links.expander import LinkExpander
 from app.links.merchants import merchant_http_client
+from app.listener import expiry as listener_expiry  # noqa: F401
 from app.listener import pickups  # noqa: F401
 from app.listener.mtproto import Mtproto
 from app.listener.runtime import Listener

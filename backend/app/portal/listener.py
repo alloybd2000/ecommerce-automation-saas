@@ -67,9 +67,11 @@ async def _run[T](step: Awaitable[T]) -> T:
     try:
         return await step
     except LoginRefused as refused:
-        # A session that ended needs a new login, not a corrected input.
-        status = 409 if refused.refusal is Refusal.SESSION_ENDED else 422
-        raise HTTPException(status_code=status, detail=refused.reason) from refused
+        if refused.refusal is Refusal.SESSION_ENDED:
+            # A session that ended needs a new login, not a corrected input.
+            detail = f"{refused.reason} {connection.RECONNECT}"
+            raise HTTPException(status_code=409, detail=detail) from refused
+        raise HTTPException(status_code=422, detail=refused.reason) from refused
     except connection.ListenerUnavailable as error:
         raise HTTPException(status_code=409, detail=error.reason) from error
     except channels.ChannelNotFound as error:

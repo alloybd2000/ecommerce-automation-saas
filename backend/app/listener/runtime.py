@@ -145,7 +145,7 @@ class Listener:
                     yield brief
         except LoginRefused as refused:
             if refused.refusal is Refusal.SESSION_ENDED:
-                await self._expire(user_id, active, refused.reason)
+                await self._session_ended(user_id, active, refused.reason)
             raise
 
     def _start(self, user_id: uuid.UUID) -> None:
@@ -202,7 +202,7 @@ class Listener:
                 return
             except LoginRefused as refused:
                 if refused.refusal is Refusal.SESSION_ENDED and active is not None:
-                    await self._expire(user_id, active, refused.reason)
+                    await self._session_ended(user_id, active, refused.reason)
                     return
                 logger.warning("listener failed: %s; reconnecting", refused.reason)
             except asyncio.CancelledError:
@@ -222,11 +222,25 @@ class Listener:
             await pickups.handle_post(
                 self._sessionmaker, self._jobs, client, user_id, post, self._forwarding
             )
+        except LoginRefused as refused:
+            live = self._live.get(user_id)
+            if refused.refusal is Refusal.SESSION_ENDED and live is not None:
+                await self._session_ended(user_id, live[1], refused.reason)
+            else:
+                with log_context(operator_id=user_id, chat_id=post.chat_id):
+                    logger.exception("listened post not handled")
         except Exception:
             # One post's failure must not stop listening.
             with log_context(operator_id=user_id, chat_id=post.chat_id):
                 logger.exception("listened post not handled")
 
-    async def _expire(self, user_id: uuid.UUID, active: ActiveSession, reason: str) -> None:
+    async def _session_ended(self, user_id: uuid.UUID, active: ActiveSession, reason: str) -> None:
+        """Telegram ended the session, however it was found: the connection expires (one
+        alert) and its listener stops."""
         async with self._sessionmaker() as db:
-            await connection.record_expired(db, user_id, active.connected_at, reason)
+            await connection.record_expired(db, self._jobs, user_id, active.connected_at, reason)
+        supervisor = self._tasks.get(user_id)
+        # Halted here unless this is the supervisor itself (it returns on its own).
+        if supervisor is not None and supervisor is not asyncio.current_task():
+            del self._tasks[user_id]
+            supervisor.cancel()

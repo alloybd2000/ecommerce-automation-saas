@@ -97,13 +97,15 @@ async def handle_post(
             await db.commit()
         if pickup_id is None:
             return
-        forwarded = await _forward(sessionmaker, client, pickup_id, post, forwarding)
+        try:
+            forwarded = await _forward(sessionmaker, client, pickup_id, post, forwarding)
+        except LoginRefused:
+            await _drop(sessionmaker, pickup_id)
+            raise
+        if forwarded is None:
+            await _drop(sessionmaker, pickup_id)
+            return
         async with sessionmaker() as db:
-            if forwarded is None:
-                # Not at the bot: the post may be picked up again if heard again.
-                await db.execute(delete(ListenerPickup).where(ListenerPickup.id == pickup_id))
-                await db.commit()
-                return
             matched = await db.scalar(
                 update(ListenerPickup)
                 .where(ListenerPickup.id == pickup_id)
@@ -115,6 +117,13 @@ async def handle_post(
         if matched:
             # The bot had it already (the webhook can beat `forward` returning).
             await jobs.defer_delete_listener_forward(pickup_id)
+
+
+async def _drop(sessionmaker: async_sessionmaker[AsyncSession], pickup_id: uuid.UUID) -> None:
+    """Not at the bot: the post may be picked up again if heard again."""
+    async with sessionmaker() as db:
+        await db.execute(delete(ListenerPickup).where(ListenerPickup.id == pickup_id))
+        await db.commit()
 
 
 async def _pick_up(
@@ -174,8 +183,9 @@ async def _forward(
     post: ChannelPost,
     forwarding: ForwardingSettings,
 ) -> list[int] | None:
-    """Forward the post to the bot, waiting out short FloodWaits. None if it can't be.
-    Each attempt is recorded, so the forward is matched however long the waits were."""
+    """Forward the post to the bot, waiting out short FloodWaits. None if it can't be;
+    raises LoginRefused (SESSION_ENDED) when the session no longer works. Each attempt is
+    recorded, so the forward is matched however long the waits were."""
     for _ in range(_FORWARD_ATTEMPTS):
         async with sessionmaker() as db:
             await db.execute(
@@ -187,6 +197,8 @@ async def _forward(
         try:
             return await client.forward(post.chat_id, post.message_ids, forwarding.forward_to)
         except LoginRefused as refused:
+            if refused.refusal is Refusal.SESSION_ENDED:
+                raise
             if refused.refusal is not Refusal.FLOOD_WAIT:
                 logger.warning("listened post not forwarded: %s", refused.reason)
                 return None

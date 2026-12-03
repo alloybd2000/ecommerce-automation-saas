@@ -22,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.identity import TELEGRAM
+from app.jobs import Jobs
 from app.listener.mtproto import Account, LoginRefused, Mtproto, PasswordNeeded, SignedIn
 from app.models import ListenerConnection, ListenerLogin, LoginIdentity, User
 from app.vault import Vault, VaultError
@@ -65,8 +66,12 @@ class ListenerNotConnected(ListenerUnavailable):
     reason = "Connect a Telegram account first: the listener isn't connected."
 
 
+# What to do once a listener connection stopped working.
+RECONNECT = "Log in again to reconnect."
+
+
 class ListenerExpired(ListenerUnavailable):
-    reason = "Your listener connection stopped working. Log in again to reconnect."
+    reason = f"Your listener connection stopped working. {RECONNECT}"
 
 
 @dataclass(frozen=True)
@@ -353,12 +358,13 @@ async def active_session(db: AsyncSession, vault: Vault, user_id: uuid.UUID) -> 
 
 
 async def record_expired(
-    db: AsyncSession, user_id: uuid.UUID, connected_at: datetime, reason: str
+    db: AsyncSession, jobs: Jobs, user_id: uuid.UUID, connected_at: datetime, reason: str
 ) -> None:
     """Telegram ended the session connected at `connected_at`: the connection is expired
-    until the operator logs in again. Only that session's connection, and only once (a
-    reconnect meanwhile is not marked with what the old session showed)."""
-    await db.execute(
+    until the operator logs in again, and they are alerted. Only that session's
+    connection, and only once (a reconnect meanwhile is not marked with what the old
+    session showed; finding it ended again doesn't alert again)."""
+    expired = await db.scalar(
         update(ListenerConnection)
         .where(
             ListenerConnection.user_id == user_id,
@@ -366,9 +372,13 @@ async def record_expired(
             ListenerConnection.status == ListenerState.ACTIVE.value,
         )
         .values(status=ListenerState.EXPIRED.value, expired_at=datetime.now(UTC), last_error=reason)
+        .returning(ListenerConnection.id)
     )
     await db.commit()
+    if expired is None:
+        return
     logger.info("listener connection expired")
+    await jobs.defer_listener_expiry_alert(user_id)
 
 
 async def cancel_login(db: AsyncSession, user_id: uuid.UUID) -> None:

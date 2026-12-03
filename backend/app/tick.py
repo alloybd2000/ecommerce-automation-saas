@@ -9,6 +9,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from app import expiry, publishing
 from app.config import Settings
+from app.listener import expiry as listener_expiry
 from app.listener import pickups
 
 router = APIRouter()
@@ -29,5 +30,6 @@ async def tick(
         jobs,
         check_due_after=timedelta(seconds=settings.connection_check_due_after_seconds),
     )
+    await listener_expiry.queue_unalerted(sessionmaker, jobs)
     await pickups.prune(sessionmaker, keep=timedelta(seconds=settings.listener_pickup_keep_seconds))
     return {"ok": True}

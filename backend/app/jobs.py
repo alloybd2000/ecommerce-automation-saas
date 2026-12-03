@@ -154,6 +154,14 @@ class Jobs:
                 "expiry_alert", queueing_lock=f"expiry_alert:{connection_id}"
             ).defer_async(connection_id=str(connection_id))
 
+    async def defer_listener_expiry_alert(self, user_id: uuid.UUID) -> None:
+        """Alert the operator that their listener connection expired (one waiting alert
+        per operator; the job itself sends at most one per expiry)."""
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "listener_expiry_alert", queueing_lock=f"listener_expiry_alert:{user_id}"
+            ).defer_async(user_id=str(user_id))
+
     async def defer_delete_listener_forward(self, pickup_id: uuid.UUID) -> None:
         with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
             await self._app.configure_task(
