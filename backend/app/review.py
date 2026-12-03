@@ -8,6 +8,7 @@ from datetime import timedelta
 from typing import Any
 
 import procrastinate
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import drafts, publishing
@@ -25,7 +26,7 @@ from app.links.drafts import (
 from app.links.merchants import MerchantAdapter, enabled_adapters
 from app.links.summary import link_summary
 from app.log import log_context
-from app.models import Draft
+from app.models import Draft, ListenedChannel
 from app.telegram import tasks as telegram_tasks
 from app.telegram.client import TelegramClient, TelegramError
 from app.telegram.updates import ButtonPress
@@ -169,7 +170,7 @@ async def _show_for_review(
                 logger.info("preview updated")
                 await session.refresh(draft, with_for_update=True)
             failed = has_failed_links(links)
-            lines = link_summary(links, adapters)
+            lines = [*await _picked_up_from(session, draft), *link_summary(links, adapters)]
             if draft.summary_message_id is not None and not await _edit_summary(
                 telegram, draft, lines, failed_links=failed
             ):
@@ -189,6 +190,16 @@ async def _show_for_review(
             await session.commit()
             with log_context(failed_links=failed):
                 logger.info("review summary sent")
+
+
+async def _picked_up_from(session: AsyncSession, draft: Draft) -> list[str]:
+    """ "From ‹listened channel›" for a draft the listener picked up; nothing otherwise."""
+    if draft.listened_channel_id is None:
+        return []
+    title = await session.scalar(
+        select(ListenedChannel.title).where(ListenedChannel.id == draft.listened_channel_id)
+    )
+    return [f"From {title}"] if title else []
 
 
 async def _edit_summary(

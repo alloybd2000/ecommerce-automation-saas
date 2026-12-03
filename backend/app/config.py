@@ -98,6 +98,14 @@ class Settings(DatabaseSettings):
     listener_login_seconds: float = 10 * 60
     # Calls to Telegram while connecting or disconnecting a listener account.
     listener_timeout_seconds: float = 15.0
+    # Run the listener (operators' connected accounts, listening) in this process.
+    listener_run: bool = True
+    # A forward Telegram asks to delay longer than this is given up (and logged).
+    listener_flood_wait_max_seconds: float = 5 * 60
+    # A forward reaching the bot is matched to the listener's pickup of the post if its
+    # latest forward attempt started at most this long ago; pickups are kept this long.
+    listener_pickup_match_seconds: float = 10 * 60
+    listener_pickup_keep_seconds: float = 24 * 60 * 60
 
     log_level: str = "INFO"
 

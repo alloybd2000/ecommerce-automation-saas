@@ -106,6 +106,11 @@ class Draft(Base):
     media_group_id: Mapped[str | None] = mapped_column(String(64))
     album_parts: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, server_default="[]")
     last_part_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The listened channel the post was picked up from; null for a post the operator
+    # forwarded by hand.
+    listened_channel_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("listened_channels.id", ondelete="SET NULL")
+    )
     # The message under the preview with the review buttons, edited with the result.
     summary_message_id: Mapped[int | None] = mapped_column(BigInteger)
     # "Converting…", sent when work on the draft starts; deleted once the preview is up.
@@ -362,3 +367,40 @@ class ListenedChannel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class ListenerPickup(Base):
+    """A post the listener picked up in a listened channel and forwarded to the bot: how
+    the webhook tells the listener's forwards (and their channel) from the operator's own,
+    and which messages to delete from the listener's chat with the bot. Pruned after a day."""
+
+    __tablename__ = "listener_pickups"
+    __table_args__ = (UniqueConstraint("user_id", "chat_id", "message_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    listened_channel_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("listened_channels.id", ondelete="CASCADE")
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    # The post's first message, and all of them (an album has several).
+    message_id: Mapped[int] = mapped_column(BigInteger)
+    message_ids: Mapped[list[int]] = mapped_column(JSONB)
+    # When it was posted (Unix seconds): a forward from a group carries only this.
+    origin_date: Mapped[int] = mapped_column(BigInteger)
+    # The forward's messages in the listener's chat with the bot.
+    forwarded_message_ids: Mapped[list[int]] = mapped_column(JSONB, server_default="[]")
+    picked_up_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    # When the latest forward attempt started: forwards reaching the bot are matched to
+    # it for a while after (a FloodWait can delay the forward well past the pickup).
+    attempted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    # How many of the post's messages the bot has received as the listener's forwards.
+    # Each is matched once, so the operator forwarding the same post by hand later (from
+    # their own account, also the listener) is not taken for the listener.
+    matched: Mapped[int] = mapped_column(Integer, server_default="0")

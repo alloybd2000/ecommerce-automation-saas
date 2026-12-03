@@ -10,6 +10,8 @@ stateless: logging in takes several requests, and the half-logged-in session tra
 between them as a string.
 """
 
+from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
@@ -41,6 +43,24 @@ class Dialog:
     title: str
     username: str | None
     kind: ChatKind
+
+
+@dataclass(frozen=True)
+class ChannelPost:
+    """A new post in a chat the account is in: one message, or every message of an album.
+    `urls`: every link in it (visible URLs, links behind text, URL buttons)."""
+
+    chat_id: int
+    message_ids: tuple[int, ...]
+    urls: tuple[str, ...]
+    # When it was posted (Unix seconds): what the bot sees as the forward's origin date.
+    date: int
+    # Who posted it, when Telegram says (in groups), and the bot it was sent through.
+    sender_id: int | None = None
+    via_bot_id: int | None = None
+
+
+OnPost = Callable[[ChannelPost], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -110,6 +130,7 @@ class LoginRefused(Exception):
             reason = _REASONS[refusal]
         super().__init__(reason)
         self.reason = reason
+        self.wait_seconds = wait_seconds
 
     @property
     def must_restart(self) -> bool:
@@ -125,6 +146,32 @@ class MtprotoUnavailable(Exception):
     """The server has no Telegram application ID and hash, so it can't log in as anyone."""
 
 
+class Client(Protocol):
+    """A connected client, logged in as one account. Telegram allows one live client per
+    session, so everything done as a connected account goes through one of these."""
+
+    async def list_dialogs(self) -> list[Dialog]:
+        """Every chat the account is in."""
+        ...
+
+    async def listen(self, on_post: OnPost) -> None:
+        """Call `on_post` for each new post in the account's channels and groups (not its
+        private chats), until the connection ends (it then returns) or this is
+        cancelled."""
+        ...
+
+    async def forward(
+        self, from_chat_id: int, message_ids: Sequence[int], to: str | int
+    ) -> list[int]:
+        """Forward messages (an album as one grouped forward) to `to`, a username or user
+        ID. Returns the forwarded messages' IDs in the chat with `to`."""
+        ...
+
+    async def delete_own(self, chat: str | int, message_ids: Sequence[int]) -> None:
+        """Delete messages from the account's own side of a private chat only."""
+        ...
+
+
 class Mtproto(Protocol):
     async def send_code(self, phone: str) -> CodeSent:
         """Ask Telegram to send a login code to the account with this phone number."""
@@ -136,8 +183,9 @@ class Mtproto(Protocol):
 
     async def sign_in_with_password(self, session: str, password: str) -> SignedIn: ...
 
-    async def list_dialogs(self, session: str) -> list[Dialog]:
-        """Every chat the account is in."""
+    def connect(self, session: str) -> AbstractAsyncContextManager[Client]:
+        """A connected client for the session. Raises LoginRefused (SESSION_ENDED) when the
+        session no longer works."""
         ...
 
     async def log_out(self, session: str) -> None:

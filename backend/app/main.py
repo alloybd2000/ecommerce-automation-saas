@@ -14,7 +14,9 @@ from app.jobs import Jobs
 from app.links.conversion import MerchantPacer
 from app.links.expander import LinkExpander
 from app.links.merchants import merchant_http_client
+from app.listener import pickups  # noqa: F401
 from app.listener.mtproto import Mtproto
+from app.listener.runtime import Listener
 from app.listener.telethon_mtproto import TelethonMtproto
 from app.portal.api import router as portal_router
 from app.portal.channels import router as channels_router
@@ -69,6 +71,8 @@ def create_app(settings: Settings | None = None, *, mtproto: Mtproto | None = No
         jobs = Jobs(settings, dependencies)
         # Jobs that queue further jobs reach the queue through their context too.
         dependencies["jobs"] = jobs
+        listener = Listener(settings, sessionmaker, vault, app.state.mtproto, jobs)
+        dependencies["listener"] = listener
         await jobs.open()
         app.state.engine = engine
         app.state.sessionmaker = sessionmaker
@@ -82,9 +86,16 @@ def create_app(settings: Settings | None = None, *, mtproto: Mtproto | None = No
             logger.exception("could not check for interrupted publishing")
         if settings.jobs_run_worker:
             jobs.start_worker()
+        app.state.listener = listener
+        try:
+            await listener.start()
+        except Exception:
+            # The database may be unreachable at start; the service still starts.
+            logger.exception("could not start the listener")
         try:
             yield
         finally:
+            await listener.close()
             await jobs.close()
             await http.aclose()
             await web_http.aclose()

@@ -3,6 +3,7 @@ code, 2FA password), see its status, cancel a login, disconnect and wipe. Respon
 the status and the account's name, never the session."""
 
 import json
+import uuid
 from collections.abc import Awaitable
 from datetime import datetime, timedelta
 from typing import Any
@@ -12,7 +13,7 @@ from pydantic import BaseModel, ConfigDict
 
 from app.listener import channels, connection
 from app.listener.channels import ApprovalMode, ListenedChannelView
-from app.listener.connection import ListenerView
+from app.listener.connection import ListenerState, ListenerView
 from app.listener.mtproto import (
     LoginRefused,
     Mtproto,
@@ -20,6 +21,7 @@ from app.listener.mtproto import (
     Refusal,
     TelegramUnreachable,
 )
+from app.listener.runtime import Listener
 from app.portal.api import CsrfProtectedSession, CurrentSession, Db, require_json
 from app.vault import Vault, VaultLocked
 
@@ -41,6 +43,18 @@ async def _field(request: Request, name: str) -> str:
 
 def _deps(request: Request) -> tuple[Vault, Mtproto]:
     return request.app.state.vault, request.app.state.mtproto
+
+
+def _listener(request: Request) -> Listener:
+    listener: Listener = request.app.state.listener
+    return listener
+
+
+async def _connected(request: Request, view: ListenerView, user_id: uuid.UUID) -> ListenerView:
+    """After a login step: once connected, the account starts listening."""
+    if view.state is ListenerState.ACTIVE and view.login is None:
+        await _listener(request).reload(user_id)
+    return view
 
 
 async def _answer(step: Awaitable[ListenerView]) -> dict[str, Any]:
@@ -102,7 +116,8 @@ async def start_login(request: Request, db: Db, session: CsrfProtectedSession) -
 async def submit_code(request: Request, db: Db, session: CsrfProtectedSession) -> dict[str, Any]:
     vault, mtproto = _deps(request)
     code = await _field(request, "code")
-    return await _answer(connection.submit_code(db, vault, mtproto, session.user_id, code))
+    view = await _run(connection.submit_code(db, vault, mtproto, session.user_id, code))
+    return _listener_json(await _connected(request, view, session.user_id))
 
 
 @router.post("/login/password", dependencies=[Depends(require_json)])
@@ -111,7 +126,8 @@ async def submit_password(
 ) -> dict[str, Any]:
     vault, mtproto = _deps(request)
     password = await _field(request, "password")
-    return await _answer(connection.submit_password(db, vault, mtproto, session.user_id, password))
+    view = await _run(connection.submit_password(db, vault, mtproto, session.user_id, password))
+    return _listener_json(await _connected(request, view, session.user_id))
 
 
 @router.delete("/login", status_code=204)
@@ -122,6 +138,8 @@ async def cancel_login(db: Db, session: CsrfProtectedSession) -> None:
 @router.delete("", status_code=204)
 async def disconnect(request: Request, db: Db, session: CsrfProtectedSession) -> None:
     vault, mtproto = _deps(request)
+    # Stopped first: the session is logged out, and only one client may use it.
+    await _listener(request).stop(session.user_id)
     await connection.disconnect(db, vault, mtproto, session.user_id)
 
 
@@ -129,8 +147,7 @@ async def disconnect(request: Request, db: Db, session: CsrfProtectedSession) ->
 async def list_listened_channels(
     request: Request, db: Db, session: CurrentSession
 ) -> dict[str, Any]:
-    vault, mtproto = _deps(request)
-    found = await _run(channels.list_channels(db, vault, mtproto, session.user_id))
+    found = await _run(channels.list_channels(db, _listener(request), session.user_id))
     return {"channels": [_channel_json(view) for view in found]}
 
 
@@ -145,12 +162,10 @@ class ChannelChanges(BaseModel):
 async def update_listened_channel(
     request: Request, db: Db, session: CsrfProtectedSession, chat_id: int, body: ChannelChanges
 ) -> dict[str, Any]:
-    vault, mtproto = _deps(request)
     view = await _run(
         channels.update_channel(
             db,
-            vault,
-            mtproto,
+            _listener(request),
             session.user_id,
             chat_id,
             listening=body.listening,

@@ -154,6 +154,13 @@ class Jobs:
                 "expiry_alert", queueing_lock=f"expiry_alert:{connection_id}"
             ).defer_async(connection_id=str(connection_id))
 
+    async def defer_delete_listener_forward(self, pickup_id: uuid.UUID) -> None:
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "delete_listener_forward",
+                queueing_lock=f"delete_listener_forward:{pickup_id}",
+            ).defer_async(pickup_id=str(pickup_id))
+
     async def defer_access_request_alert(self, telegram_user_id: int) -> None:
         """Tell the system owner about an access request (one waiting alert per ID)."""
         with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):

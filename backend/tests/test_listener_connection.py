@@ -348,3 +348,17 @@ async def test_the_real_adapter_without_a_telegram_app_refuses_before_calling_te
 
     with pytest.raises(MtprotoUnavailable):
         await TelethonMtproto(None, "", timeout_seconds=1).send_code(PHONE)
+
+
+async def test_another_operators_own_account_cant_be_a_listener(
+    log_in: LogIn, fake_mtproto: FakeMtproto
+) -> None:
+    # The second operator's own Telegram account: its forwards are theirs.
+    fake_mtproto.add_account(PHONE, OTHER_OPERATOR_TELEGRAM_ID, "Other Operator")
+    first = await log_in(OPERATOR_TELEGRAM_ID)
+    await log_in(OTHER_OPERATOR_TELEGRAM_ID)
+
+    refused = await connect(first, fake_mtproto)
+
+    assert refused.status_code == 409
+    assert "another operator" in refused.json()["detail"]

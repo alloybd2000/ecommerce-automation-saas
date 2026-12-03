@@ -1,0 +1,232 @@
+"""The listener at run time: one connected client per active listener connection, inside
+the web process (ADR-0005), each supervised and restarted with backoff if it fails.
+
+Telegram allows one live client per session (a second one risks AuthKeyDuplicated), so
+everything done as an operator's account while their listener runs goes through its live
+client: `client(user_id)` lends it (waiting a while if it is reconnecting), or connects
+briefly when the operator has no listener running. A borrower whose client is stopped
+under it (the operator disconnects) gets an error.
+
+The listened chats are kept in memory per operator and refreshed when the operator changes
+them, without reconnecting. Only one process may run the listener, and the jobs that use
+it run in that process too: on one Render web service, they do.
+"""
+
+import asyncio
+import contextlib
+import functools
+import logging
+import uuid
+from collections.abc import AsyncIterator, Sequence
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import Settings
+from app.jobs import Jobs
+from app.links.merchants import enabled_adapters
+from app.listener import connection, pickups
+from app.listener.connection import ActiveSession
+from app.listener.mtproto import (
+    ChannelPost,
+    Client,
+    LoginRefused,
+    Mtproto,
+    Refusal,
+    TelegramUnreachable,
+)
+from app.log import log_context
+from app.models import ListenedChannel
+from app.vault import Vault
+
+logger = logging.getLogger(__name__)
+
+_MAX_BACKOFF_SECONDS = 300.0
+
+
+class Listener:
+    def __init__(
+        self,
+        settings: Settings,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        vault: Vault,
+        mtproto: Mtproto,
+        jobs: Jobs,
+    ) -> None:
+        self._settings = settings
+        self._sessionmaker = sessionmaker
+        self._vault = vault
+        self._mtproto = mtproto
+        self._jobs = jobs
+        bot_id = int(settings.telegram_bot_token.split(":", 1)[0])
+        self._forwarding = pickups.ForwardingSettings(
+            forward_to=settings.telegram_bot_username or bot_id,
+            bot_id=bot_id,
+            adapters=enabled_adapters(),
+            flood_wait_max_seconds=settings.listener_flood_wait_max_seconds,
+        )
+        self._tasks: dict[uuid.UUID, asyncio.Task[None]] = {}
+        self._live: dict[uuid.UUID, tuple[Client, ActiveSession]] = {}
+        # Set while the operator's listener is connected (`_live` holds its client).
+        self._connected: dict[uuid.UUID, asyncio.Event] = {}
+        self._chats: dict[uuid.UUID, frozenset[int]] = {}
+        # Serialises reading the listened chats, so an older read never lands last.
+        self._chats_lock: dict[uuid.UUID, asyncio.Lock] = {}
+
+    async def start(self) -> None:
+        """Start listening for every active listener connection."""
+        if not self._settings.listener_run:
+            return
+        async with self._sessionmaker() as db:
+            users = await connection.active_users(db)
+        for user_id in users:
+            self._start(user_id)
+        logger.info("listener started for %d connections", len(users))
+
+    async def close(self) -> None:
+        for user_id in list(self._tasks):
+            await self.stop(user_id)
+
+    async def reload(self, user_id: uuid.UUID) -> None:
+        """The operator's connection changed (connected, reconnected): listen afresh."""
+        await self.stop(user_id)
+        if self._settings.listener_run:
+            self._start(user_id)
+
+    async def stop(self, user_id: uuid.UUID) -> None:
+        task = self._tasks.pop(user_id, None)
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    async def refresh_channels(self, user_id: uuid.UUID) -> None:
+        """The operator switched listening on or off somewhere."""
+        if user_id in self._tasks:
+            await self._load_chats(user_id)
+
+    async def delete_forward(self, user_id: uuid.UUID, message_ids: Sequence[int]) -> None:
+        """Delete forwards from the listener's own side of its chat with the bot."""
+        async with self.client(user_id) as client:
+            await client.delete_own(self._forwarding.forward_to, message_ids)
+
+    @contextlib.asynccontextmanager
+    async def client(self, user_id: uuid.UUID) -> AsyncIterator[Client]:
+        """The operator's connected client: their live listener's, or a brief connection.
+        Raises ListenerUnavailable, TelegramUnreachable (the listener stays disconnected);
+        a session Telegram ended marks the connection expired and raises LoginRefused
+        (SESSION_ENDED)."""
+        supervisor = self._tasks.get(user_id)
+        if supervisor is not None:
+            # Never a second client beside a running listener: wait for it to reconnect,
+            # or to stop (its connection gone or expired).
+            connected = asyncio.ensure_future(
+                self._connected.setdefault(user_id, asyncio.Event()).wait()
+            )
+            done, _ = await asyncio.wait(
+                {connected, supervisor},
+                timeout=self._settings.listener_timeout_seconds,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            connected.cancel()
+            if not done:
+                raise TelegramUnreachable("the listener is reconnecting")
+        live = self._live.get(user_id)
+        if live is None:
+            async with self._sessionmaker() as db:
+                active = await connection.active_session(db, self._vault, user_id)
+        else:
+            active = live[1]
+        try:
+            if live is not None:
+                yield live[0]
+            else:
+                async with self._mtproto.connect(active.session) as brief:
+                    yield brief
+        except LoginRefused as refused:
+            if refused.refusal is Refusal.SESSION_ENDED:
+                await self._expire(user_id, active, refused.reason)
+            raise
+
+    def _start(self, user_id: uuid.UUID) -> None:
+        self._tasks[user_id] = asyncio.create_task(
+            self._supervise(user_id), name=f"listener-{user_id}"
+        )
+
+    async def _load_chats(self, user_id: uuid.UUID) -> None:
+        async with self._chats_lock.setdefault(user_id, asyncio.Lock()):
+            async with self._sessionmaker() as db:
+                self._chats[user_id] = frozenset(
+                    await db.scalars(
+                        select(ListenedChannel.chat_id).where(
+                            ListenedChannel.user_id == user_id, ListenedChannel.listening
+                        )
+                    )
+                )
+
+    async def _supervise(self, user_id: uuid.UUID) -> None:
+        with log_context(operator_id=user_id):
+            try:
+                await self._keep_listening(user_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("listener stopped by an unexpected error")
+            finally:
+                self._live.pop(user_id, None)
+                self._connected.pop(user_id, None)
+                self._chats.pop(user_id, None)
+                if self._tasks.get(user_id) is asyncio.current_task():
+                    del self._tasks[user_id]
+
+    async def _keep_listening(self, user_id: uuid.UUID) -> None:
+        """Keep the operator's client listening until their connection is gone or expired,
+        reconnecting with backoff after errors and dropped connections."""
+        delay = 1.0
+        connected = self._connected.setdefault(user_id, asyncio.Event())
+        while True:
+            active: ActiveSession | None = None
+            try:
+                async with self._sessionmaker() as db:
+                    active = await connection.active_session(db, self._vault, user_id)
+                await self._load_chats(user_id)
+                async with self._mtproto.connect(active.session) as client:
+                    self._live[user_id] = (client, active)
+                    connected.set()
+                    delay = 1.0
+                    logger.info("listener connected to Telegram")
+                    await client.listen(functools.partial(self._on_post, user_id, client))
+                logger.warning("listener disconnected; reconnecting")
+            except connection.ListenerUnavailable:
+                logger.info("listener stopped: no active connection")
+                return
+            except LoginRefused as refused:
+                if refused.refusal is Refusal.SESSION_ENDED and active is not None:
+                    await self._expire(user_id, active, refused.reason)
+                    return
+                logger.warning("listener failed: %s; reconnecting", refused.reason)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("listener failed; reconnecting")
+            finally:
+                connected.clear()
+                self._live.pop(user_id, None)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _MAX_BACKOFF_SECONDS)
+
+    async def _on_post(self, user_id: uuid.UUID, client: Client, post: ChannelPost) -> None:
+        if post.chat_id not in self._chats.get(user_id, frozenset()):
+            return
+        try:
+            await pickups.handle_post(
+                self._sessionmaker, self._jobs, client, user_id, post, self._forwarding
+            )
+        except Exception:
+            # One post's failure must not stop listening.
+            with log_context(operator_id=user_id, chat_id=post.chat_id):
+                logger.exception("listened post not handled")
+
+    async def _expire(self, user_id: uuid.UUID, active: ActiveSession, reason: str) -> None:
+        async with self._sessionmaker() as db:
+            await connection.record_expired(db, user_id, active.connected_at, reason)

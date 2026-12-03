@@ -28,6 +28,8 @@ async def receive_part(
     incoming: IncomingMessage,
     media_group_id: str,
     content: ForwardedContent,
+    operator_chat_id: int,
+    listened_channel_id: uuid.UUID | None = None,
 ) -> None:
     """Add a forwarded album part to its draft, and have the album closed once its parts
     stop arriving."""
@@ -35,11 +37,12 @@ async def receive_part(
         db,
         user_id=user_id,
         update_id=incoming.update_id,
-        operator_chat_id=incoming.chat_id,
+        operator_chat_id=operator_chat_id,
         media_group_id=media_group_id,
         message_id=int(incoming.message["message_id"]),
         content=content,
         dedup_window=timedelta(seconds=settings.telegram_update_dedup_window_seconds),
+        listened_channel_id=listened_channel_id,
     )
     if draft_id is None:
         logger.info("ignored redelivered album part")

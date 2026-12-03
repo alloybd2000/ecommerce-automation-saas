@@ -10,16 +10,17 @@ auto-publish can't feed on its own posts.
 import uuid
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.listener import connection
-from app.listener.mtproto import ChatKind, Dialog, LoginRefused, Mtproto, Refusal
+from app.listener.mtproto import ChatKind, Dialog
 from app.models import Channel, ListenedChannel
-from app.vault import Vault
+
+if TYPE_CHECKING:
+    from app.listener.runtime import Listener
 
 
 class ApprovalMode(StrEnum):
@@ -66,20 +67,15 @@ class _AccountChats:
 
 
 async def _account_chats(
-    db: AsyncSession, vault: Vault, mtproto: Mtproto, user_id: uuid.UUID
+    db: AsyncSession, listener: "Listener", user_id: uuid.UUID
 ) -> _AccountChats:
-    """Read the listener account's chats from Telegram. A session Telegram has ended
-    marks the connection expired. Raises ListenerUnavailable, LoginRefused
-    (SESSION_ENDED), TelegramUnreachable, MtprotoUnavailable."""
-    active = await connection.active_session(db, vault, user_id)
+    """Read the listener account's chats from Telegram (through its live client while it
+    listens). Raises ListenerUnavailable, LoginRefused (SESSION_ENDED: the connection is
+    then marked expired), TelegramUnreachable, MtprotoUnavailable."""
     destinations = set(await db.scalars(select(Channel.chat_id).where(Channel.user_id == user_id)))
     await db.commit()
-    try:
-        dialogs = await mtproto.list_dialogs(active.session)
-    except LoginRefused as refused:
-        if refused.refusal is Refusal.SESSION_ENDED:
-            await connection.record_expired(db, user_id, active.connected_at, refused.reason)
-        raise
+    async with listener.client(user_id) as client:
+        dialogs = await client.list_dialogs()
     chats = {
         dialog.chat_id: dialog
         for dialog in dialogs
@@ -126,12 +122,12 @@ def _view(chat_id: int, dialog: Dialog | None, row: ListenedChannel | None) -> L
 
 
 async def list_channels(
-    db: AsyncSession, vault: Vault, mtproto: Mtproto, user_id: uuid.UUID
+    db: AsyncSession, listener: "Listener", user_id: uuid.UUID
 ) -> list[ListenedChannelView]:
     """The account's channels and groups with their settings, and stored ones the account
     has left (listed as not joined, and no longer listened to). Listened ones first, then
     by title."""
-    account = await _account_chats(db, vault, mtproto, user_id)
+    account = await _account_chats(db, listener, user_id)
     stored = await _stored(db, user_id)
     for chat_id, row in stored.items():
         if chat_id in account.chats:
@@ -153,8 +149,7 @@ async def list_channels(
 
 async def update_channel(
     db: AsyncSession,
-    vault: Vault,
-    mtproto: Mtproto,
+    listener: "Listener",
     user_id: uuid.UUID,
     chat_id: int,
     *,
@@ -164,7 +159,7 @@ async def update_channel(
     """Switch listening on or off, or set the approval mode. Raises IsDestination,
     ChannelNotFound, NotJoined (switching on a chat the account has left), and what
     reading the account's chats raises."""
-    account = await _account_chats(db, vault, mtproto, user_id)
+    account = await _account_chats(db, listener, user_id)
     if chat_id in account.destinations:
         raise IsDestination
     dialog = account.chats.get(chat_id)
@@ -196,4 +191,5 @@ async def update_channel(
     if approval_mode is not None:
         row.approval_mode = approval_mode.value
     await db.commit()
+    await listener.refresh_channels(user_id)
     return _view(chat_id, dialog, row)

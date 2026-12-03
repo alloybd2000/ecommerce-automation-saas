@@ -7,6 +7,8 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from app import access_requests, albums, drafts, review
 from app.identity import resolve_operator
+from app.jobs import Jobs
+from app.listener import pickups
 from app.log import log_context
 from app.telegram.updates import (
     button_press,
@@ -48,6 +50,11 @@ async def telegram_webhook(
 
     async with request.app.state.sessionmaker() as session:
         user_id = await resolve_operator(session, incoming.sender_id)
+        # Previews go to the operator chat: the operator's own chat with the bot, not
+        # their listener account's.
+        operator_chat_id = incoming.chat_id
+        if user_id is None and (owner := await pickups.listener_owner(session, incoming.sender_id)):
+            user_id, operator_chat_id = owner
         if user_id is None:
             # Strangers get no reply at all; log only that it happened.
             logger.info("ignored update from non-operator")
@@ -63,27 +70,41 @@ async def telegram_webhook(
                 return {"ok": True}
 
             settings = request.app.state.settings
+            jobs = request.app.state.jobs
             dedup_window = timedelta(seconds=settings.telegram_update_dedup_window_seconds)
+            listened = await pickups.match_forward(
+                session,
+                user_id,
+                incoming.sender_id,
+                incoming.message,
+                within=timedelta(seconds=settings.listener_pickup_match_seconds),
+            )
+            listened_channel_id = listened.listened_channel_id if listened else None
             group = media_group_id(incoming.message)
             if group is not None:
                 await albums.receive_part(
                     session,
-                    request.app.state.jobs,
+                    jobs,
                     settings,
                     user_id=user_id,
                     incoming=incoming,
                     media_group_id=group,
                     content=content,
+                    operator_chat_id=operator_chat_id,
+                    listened_channel_id=listened_channel_id,
                 )
+                await _delete_listener_copy(jobs, listened)
                 return {"ok": True}
             recorded = await drafts.record_forward(
                 session,
                 user_id=user_id,
                 update_id=incoming.update_id,
-                operator_chat_id=incoming.chat_id,
+                operator_chat_id=operator_chat_id,
                 content=content,
                 dedup_window=dedup_window,
+                listened_channel_id=listened_channel_id,
             )
+            await _delete_listener_copy(jobs, listened)
             if recorded is None:
                 logger.info("ignored redelivered update whose draft is gone")
                 return {"ok": True}
@@ -93,3 +114,10 @@ async def telegram_webhook(
                     await request.app.state.jobs.defer_send_preview(draft_id)
                 logger.info("forward recorded")
     return {"ok": True}
+
+
+async def _delete_listener_copy(jobs: Jobs, listened: pickups.MatchedForward | None) -> None:
+    """The listener's copy of the forward goes from its chat with the bot once the bot has
+    it and the listener has recorded its IDs: here if the listener recorded them first."""
+    if listened is not None and listened.delete_copy:
+        await jobs.defer_delete_listener_forward(listened.pickup_id)

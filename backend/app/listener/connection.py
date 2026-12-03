@@ -16,13 +16,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import ColumnElement, delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.identity import TELEGRAM
 from app.listener.mtproto import Account, LoginRefused, Mtproto, PasswordNeeded, SignedIn
-from app.models import ListenerConnection, ListenerLogin, User
+from app.models import ListenerConnection, ListenerLogin, LoginIdentity, User
 from app.vault import Vault, VaultError
 
 logger = logging.getLogger(__name__)
@@ -46,9 +47,12 @@ class LoginNotStarted(Exception):
 
 
 class AccountTaken(Exception):
-    """The Telegram account is already another operator's listener."""
+    """The Telegram account is another operator's: their listener, or their own account."""
 
-    reason = "This Telegram account is already the listener of another operator."
+    reason = (
+        "This Telegram account belongs to another operator (as their listener or their own "
+        "account). Connect a different one."
+    )
 
 
 class ListenerUnavailable(Exception):
@@ -260,7 +264,15 @@ async def _connect(
             ListenerConnection.user_id != user_id,
         )
     )
-    if taken is not None:
+    # Nor another operator's own account: its forwards to the bot are that operator's.
+    someone_elses = await db.scalar(
+        select(LoginIdentity.user_id).where(
+            LoginIdentity.provider == TELEGRAM,
+            LoginIdentity.provider_user_id == str(account.telegram_user_id),
+            LoginIdentity.user_id != user_id,
+        )
+    )
+    if taken is not None or someone_elses is not None:
         await db.commit()
         await _log_out_quietly(mtproto, signed_in.session)
         raise AccountTaken
@@ -297,6 +309,33 @@ async def _connect(
     if replaced is not None:
         await _log_out_quietly(mtproto, replaced)
     return await view(db, user_id)
+
+
+def _is_active() -> ColumnElement[bool]:
+    return ListenerConnection.status == ListenerState.ACTIVE.value
+
+
+async def active_users(db: AsyncSession) -> list[uuid.UUID]:
+    """Operators whose listener connection is active."""
+    return list(await db.scalars(select(ListenerConnection.user_id).where(_is_active())))
+
+
+async def active_account(db: AsyncSession, user_id: uuid.UUID) -> int | None:
+    """The Telegram user ID of the operator's listener account, while it is active."""
+    return await db.scalar(
+        select(ListenerConnection.telegram_user_id).where(
+            ListenerConnection.user_id == user_id, _is_active()
+        )
+    )
+
+
+async def owner_of_account(db: AsyncSession, telegram_user_id: int) -> uuid.UUID | None:
+    """The operator this Telegram account is the active listener of, if any."""
+    return await db.scalar(
+        select(ListenerConnection.user_id).where(
+            ListenerConnection.telegram_user_id == telegram_user_id, _is_active()
+        )
+    )
 
 
 async def active_session(db: AsyncSession, vault: Vault, user_id: uuid.UUID) -> ActiveSession:

@@ -3,14 +3,22 @@
 It knows some accounts (phone, Telegram ID, name, maybe a 2FA password), issues login codes
 and session strings, and records which sessions were logged out. Session strings look like
 secrets, so tests can check they never leave the server.
+
+Connected clients hear posts made with `post` in the chats their account is in, and their
+forwards are recorded; `bot_updates` turns a forward into the updates the bot's webhook
+receives, as Telegram would deliver them.
 """
 
+import asyncio
 import itertools
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 from app.listener.mtproto import (
     Account,
+    ChannelPost,
     ChatKind,
     CodeSent,
     Dialog,
@@ -33,6 +41,44 @@ class FakeAccount:
 
 
 @dataclass
+class FakePost:
+    """A message in a channel or group, with Bot API-style entities and URL buttons."""
+
+    message_id: int
+    text: str | None = None
+    entities: list[dict[str, Any]] = field(default_factory=list)
+    buttons: list[list[dict[str, str]]] = field(default_factory=list)
+    photo: str | None = None
+    date: int = 1764300000
+    sender_id: int | None = None
+    via_bot_id: int | None = None
+
+    def urls(self) -> list[str]:
+        text = (self.text or "").encode("utf-16-le")
+        found = []
+        for e in self.entities:
+            if e["type"] == "url":
+                start, end = 2 * e["offset"], 2 * (e["offset"] + e["length"])
+                found.append(text[start:end].decode("utf-16-le"))
+            elif e["type"] == "text_link":
+                found.append(e["url"])
+        return found + [b["url"] for row in self.buttons for b in row]
+
+
+@dataclass
+class FakeForward:
+    """A forward the listener made: posts of one chat, to `to`, as the account's messages
+    `forwarded_ids` in that chat."""
+
+    account: FakeAccount
+    from_chat_id: int
+    posts: list[FakePost]
+    to: str | int
+    forwarded_ids: list[int]
+    delivered: bool = False
+
+
+@dataclass
 class _Session:
     phone: str
     phone_code_hash: str
@@ -51,7 +97,18 @@ class FakeMtproto:
     next_refusals: list[LoginRefused] = field(default_factory=list)
     unreachable: bool = False
     configured: bool = True
+    # Posts by (chat ID, message ID), and the forwards and deletions clients made.
+    posted: dict[tuple[int, int], FakePost] = field(default_factory=dict)
+    forwards: list[FakeForward] = field(default_factory=list)
+    deleted_own: list[tuple[str | int, int]] = field(default_factory=list)
+    # The next forwards fail like this (once each).
+    next_forward_refusals: list[LoginRefused] = field(default_factory=list)
+    # Called inside each forward, before it returns: Telegram delivering the forward to
+    # the bot before the listener has heard back.
+    during_forward: Any = None
+    _listening: dict[str, Any] = field(default_factory=dict)
     _ids: Iterator[int] = field(default_factory=lambda: itertools.count(1))
+    _update_ids: Iterator[int] = field(default_factory=lambda: itertools.count(900_000))
 
     def add_account(
         self,
@@ -156,14 +213,140 @@ class FakeMtproto:
         state.signed_in = True
         return SignedIn(session, account.account)
 
-    async def list_dialogs(self, session: str) -> list[Dialog]:
-        self._call()
+    def _alive(self, session: str) -> _Session:
         state = self.sessions[session]
         if not state.signed_in or state.logged_out:
             raise LoginRefused(Refusal.SESSION_ENDED)
-        return list(self.accounts[state.phone].dialogs)
+        return state
+
+    @asynccontextmanager
+    async def connect(self, session: str) -> AsyncIterator["FakeClient"]:
+        self._call()
+        self._alive(session)
+        yield FakeClient(self, session)
+
+    def listening(self, phone: str) -> bool:
+        """A client of the account's is listening for posts."""
+        return any(self.sessions[key].phone == phone for key in self._listening)
+
+    async def wait_listening(self, phone: str) -> None:
+        """Wait until a client of the account listens (the listener starts in the
+        background)."""
+        async with asyncio.timeout(2):
+            # Polling: the fake's state changes in plain (sync) test helpers too.
+            while not self.listening(phone):  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+
+    async def post(self, chat_id: int, *posts: FakePost) -> None:
+        """Someone posts in a chat: one message, or an album of several. Every listening
+        client whose account is in the chat hears it, once, and finishes handling it."""
+        for post in posts:
+            self.posted[(chat_id, post.message_id)] = post
+        heard = ChannelPost(
+            chat_id=chat_id,
+            message_ids=tuple(p.message_id for p in posts),
+            urls=tuple(url for p in posts for url in p.urls()),
+            date=posts[0].date,
+            sender_id=posts[0].sender_id,
+            via_bot_id=posts[0].via_bot_id,
+        )
+        for session, on_post in list(self._listening.items()):
+            account = self.accounts[self.sessions[session].phone]
+            if any(d.chat_id == chat_id for d in account.dialogs):
+                await on_post(heard)
+
+    def _kind(self, account: FakeAccount, chat_id: int) -> ChatKind:
+        return next(d.kind for d in account.dialogs if d.chat_id == chat_id)
+
+    def bot_updates(self, forward: FakeForward) -> list[dict[str, Any]]:
+        """The updates the bot receives for a forward: one message per post (an album's
+        parts share a media group), sent by the listener account in its chat with the
+        bot, with the forward's origin as the Bot API gives it."""
+        forward.delivered = True
+        user_id = forward.account.account.telegram_user_id
+        album = len(forward.posts) > 1
+        updates = []
+        for post, forwarded_id in zip(forward.posts, forward.forwarded_ids, strict=True):
+            if self._kind(forward.account, forward.from_chat_id) is ChatKind.CHANNEL:
+                origin: dict[str, Any] = {
+                    "type": "channel",
+                    "chat": {"id": forward.from_chat_id, "type": "channel", "title": "Master"},
+                    "message_id": post.message_id,
+                    "date": post.date,
+                }
+            else:
+                origin = {"type": "hidden_user", "sender_user_name": "Someone", "date": post.date}
+            message: dict[str, Any] = {
+                "message_id": forwarded_id,
+                "date": post.date + 5,
+                "chat": {"id": user_id, "type": "private", "first_name": "Listener"},
+                "from": {"id": user_id, "is_bot": False, "first_name": "Listener"},
+                "forward_origin": origin,
+            }
+            if post.photo is not None:
+                message["photo"] = [
+                    {"file_id": post.photo, "file_unique_id": post.photo, "width": 90, "height": 90}
+                ]
+                if post.text is not None:
+                    message["caption"] = post.text
+                    message["caption_entities"] = post.entities
+            else:
+                message["text"] = post.text
+                message["entities"] = post.entities
+            if post.buttons:
+                message["reply_markup"] = {"inline_keyboard": post.buttons}
+            if album:
+                message["media_group_id"] = f"fwd-{forward.forwarded_ids[0]}"
+            updates.append({"update_id": next(self._update_ids), "message": message})
+        return updates
+
+    def undelivered(self) -> list[FakeForward]:
+        return [f for f in self.forwards if not f.delivered]
 
     async def log_out(self, session: str) -> None:
         self._call()
         self.sessions[session].logged_out = True
         self.logged_out.append(session)
+
+
+@dataclass
+class FakeClient:
+    fake: FakeMtproto
+    session: str
+
+    @property
+    def _account(self) -> FakeAccount:
+        return self.fake.accounts[self.fake.sessions[self.session].phone]
+
+    async def list_dialogs(self) -> list[Dialog]:
+        self.fake._call()
+        self.fake._alive(self.session)
+        return list(self._account.dialogs)
+
+    async def listen(self, on_post: Any) -> None:
+        self.fake._alive(self.session)
+        self.fake._listening[self.session] = on_post
+        try:
+            # Until the session ends (end_sessions, log_out: plain helpers, so polled).
+            while not self.fake.sessions[self.session].logged_out:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+            raise LoginRefused(Refusal.SESSION_ENDED)
+        finally:
+            self.fake._listening.pop(self.session, None)
+
+    async def forward(
+        self, from_chat_id: int, message_ids: Sequence[int], to: str | int
+    ) -> list[int]:
+        self.fake._alive(self.session)
+        if self.fake.next_forward_refusals:
+            raise self.fake.next_forward_refusals.pop(0)
+        posts = [self.fake.posted[(from_chat_id, m)] for m in message_ids]
+        forwarded = [next(self.fake._ids) + 5000 for _ in posts]
+        self.fake.forwards.append(FakeForward(self._account, from_chat_id, posts, to, forwarded))
+        if self.fake.during_forward is not None:
+            await self.fake.during_forward()
+        return forwarded
+
+    async def delete_own(self, chat: str | int, message_ids: Sequence[int]) -> None:
+        self.fake._alive(self.session)
+        self.fake.deleted_own += [(chat, m) for m in message_ids]

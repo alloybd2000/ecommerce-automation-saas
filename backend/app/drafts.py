@@ -64,6 +64,7 @@ async def record_forward(
     operator_chat_id: int,
     content: ForwardedContent,
     dedup_window: timedelta,
+    listened_channel_id: uuid.UUID | None = None,
 ) -> tuple[uuid.UUID, str] | None:
     """Store a forwarded post as a draft and return its ID and status.
 
@@ -86,6 +87,7 @@ async def record_forward(
         operator_chat_id=operator_chat_id,
         forwarded_content=content.to_json(),
         status=DraftStatus.CONVERTING,
+        listened_channel_id=listened_channel_id,
     )
     session.add(draft)
     await session.flush()
@@ -104,6 +106,7 @@ async def record_album_part(
     message_id: int,
     content: ForwardedContent,
     dedup_window: timedelta,
+    listened_channel_id: uuid.UUID | None = None,
 ) -> uuid.UUID | None:
     """Add one part of a forwarded album to the operator's collecting draft for its media
     group, made by the first part to arrive. Returns the draft's ID, or None for a
@@ -150,6 +153,8 @@ async def record_album_part(
         {"message_id": message_id, "content": content.to_json()},
     ]
     draft.last_part_at = datetime.now(UTC)
+    if listened_channel_id is not None and draft.listened_channel_id is None:
+        draft.listened_channel_id = listened_channel_id
     await _link_update(session, update_id, draft.id)
     await session.commit()
     return draft.id

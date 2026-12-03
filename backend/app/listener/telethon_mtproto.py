@@ -1,25 +1,41 @@
 """Mtproto (app.listener.mtproto) through Telethon. The only module that imports it."""
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
-from telethon import TelegramClient, errors
+from telethon import TelegramClient, errors, events
 from telethon.sessions import StringSession
+from telethon.tl.types import MessageEntityTextUrl, MessageEntityUrl
 
 from app.listener.mtproto import (
     Account,
+    ChannelPost,
     ChatKind,
     CodeSent,
     Dialog,
     LoginRefused,
     MtprotoUnavailable,
+    OnPost,
     PasswordNeeded,
     Refusal,
     SignedIn,
     TelegramUnreachable,
 )
+
+
+@contextmanager
+def _translated() -> Iterator[None]:
+    """Telethon's errors as the seam's."""
+    try:
+        yield
+    except errors.FloodWaitError as error:
+        raise LoginRefused(Refusal.FLOOD_WAIT, wait_seconds=error.seconds) from error
+    except errors.RPCError as error:
+        raise _refusal(error) from error
+    except (OSError, TimeoutError, ConnectionError) as error:
+        raise TelegramUnreachable(str(error)) from error
 
 
 class TelethonMtproto:
@@ -28,30 +44,43 @@ class TelethonMtproto:
         self._api_hash = api_hash
         self._timeout = timeout_seconds
 
-    @asynccontextmanager
-    async def _client(self, session: str) -> AsyncIterator[Any]:
+    def _new(self, session: str, *, receive_updates: bool) -> Any:
         if not self._api_id or not self._api_hash:
             raise MtprotoUnavailable
-        client = TelegramClient(
+        return TelegramClient(
             StringSession(session),
             self._api_id,
             self._api_hash,
-            # Only requests here, no updates; and a FloodWait is the operator's to wait
-            # out, not this web request's.
-            receive_updates=False,
+            receive_updates=receive_updates,
+            # A FloodWait is the caller's to wait out (or give up), not Telethon's.
             flood_sleep_threshold=0,
             timeout=self._timeout,
         )
+
+    @asynccontextmanager
+    async def _client(self, session: str) -> AsyncIterator[Any]:
+        """A client for a few requests (logging in, out), within a time limit."""
+        client = self._new(session, receive_updates=False)
         try:
-            async with asyncio.timeout(self._timeout * 2):
-                await client.connect()
-                yield client
-        except errors.FloodWaitError as error:
-            raise LoginRefused(Refusal.FLOOD_WAIT, wait_seconds=error.seconds) from error
-        except errors.RPCError as error:
-            raise _refusal(error) from error
-        except (OSError, TimeoutError, ConnectionError) as error:
-            raise TelegramUnreachable(str(error)) from error
+            with _translated():
+                async with asyncio.timeout(self._timeout * 2):
+                    await client.connect()
+                    yield client
+        finally:
+            await client.disconnect()
+
+    @asynccontextmanager
+    async def connect(self, session: str) -> AsyncIterator["_TelethonClient"]:
+        client = self._new(session, receive_updates=True)
+        try:
+            with _translated():
+                async with asyncio.timeout(self._timeout * 2):
+                    await client.connect()
+                    if not await client.is_user_authorized():
+                        raise LoginRefused(Refusal.SESSION_ENDED)
+                    # Fills Telethon's cache of chats, so numeric chat IDs resolve.
+                    await client.get_dialogs()
+            yield _TelethonClient(client)
         finally:
             await client.disconnect()
 
@@ -75,15 +104,78 @@ class TelethonMtproto:
             user = await client.sign_in(password=password)
             return SignedIn(client.session.save(), _account(user))
 
-    async def list_dialogs(self, session: str) -> list[Dialog]:
-        async with self._client(session) as client:
-            if not await client.is_user_authorized():
-                raise LoginRefused(Refusal.SESSION_ENDED)
-            return [_dialog(dialog) async for dialog in client.iter_dialogs()]
-
     async def log_out(self, session: str) -> None:
         async with self._client(session) as client:
             await client.log_out()
+
+
+class _TelethonClient:
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    async def list_dialogs(self) -> list[Dialog]:
+        with _translated():
+            return [_dialog(dialog) async for dialog in self._client.iter_dialogs()]
+
+    async def listen(self, on_post: OnPost) -> None:
+        async def single(event: Any) -> None:
+            if event.message.grouped_id is None:  # an album's parts come as one Album event
+                await on_post(_post([event.message]))
+
+        async def album(event: Any) -> None:
+            await on_post(_post(list(event.messages)))
+
+        def in_a_channel_or_group(event: Any) -> bool:
+            return not event.is_private
+
+        handlers = [
+            (single, events.NewMessage(func=in_a_channel_or_group)),
+            (album, events.Album(func=in_a_channel_or_group)),
+        ]
+        for handler, event in handlers:
+            self._client.add_event_handler(handler, event)
+        try:
+            with _translated():
+                await self._client.run_until_disconnected()
+        finally:
+            for handler, event in handlers:
+                self._client.remove_event_handler(handler, event)
+
+    async def forward(
+        self, from_chat_id: int, message_ids: Sequence[int], to: str | int
+    ) -> list[int]:
+        with _translated():
+            sent = await self._client.forward_messages(
+                to, list(message_ids), from_peer=from_chat_id
+            )
+        return [m.id for m in (sent if isinstance(sent, list) else [sent]) if m is not None]
+
+    async def delete_own(self, chat: str | int, message_ids: Sequence[int]) -> None:
+        with _translated():
+            await self._client.delete_messages(chat, list(message_ids), revoke=False)
+
+
+def _post(messages: list[Any]) -> ChannelPost:
+    """A post as the seam has it: its links from visible URLs, links behind text and URL
+    buttons, as the merchant adapters recognise them."""
+    urls: list[str] = []
+    for message in messages:
+        for entity, text in message.get_entities_text():
+            if isinstance(entity, MessageEntityUrl):
+                urls.append(text)
+            elif isinstance(entity, MessageEntityTextUrl):
+                urls.append(entity.url)
+        for row in message.buttons or []:
+            urls += [button.url for button in row if getattr(button, "url", None)]
+    first = messages[0]
+    return ChannelPost(
+        chat_id=first.chat_id,
+        message_ids=tuple(m.id for m in messages),
+        urls=tuple(urls),
+        date=int(first.date.timestamp()),
+        sender_id=first.sender_id,
+        via_bot_id=first.via_bot_id,
+    )
 
 
 def _account(user: Any) -> Account:
