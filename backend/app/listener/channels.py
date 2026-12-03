@@ -168,6 +168,13 @@ async def update_channel(
         raise ChannelNotFound
     if dialog is None and listening:
         raise NotJoined
+    # Switched on (for the first time, or again): listening starts from the chat's latest
+    # message, with no backlog from before to catch up.
+    start_from: int | None = None
+    if listening and (row is None or not row.listening):
+        await db.commit()
+        async with listener.client(user_id) as client:
+            start_from = await client.latest_message_id(chat_id) or 0
     if row is None:
         assert dialog is not None
         # Two changes to a new chat at once both get here: one row, both changes on it.
@@ -186,6 +193,8 @@ async def update_channel(
         assert row is not None
     if dialog is not None:
         _refresh_from(row, dialog)
+    if start_from is not None and not row.listening:
+        row.last_seen_message_id = start_from
     if listening is not None:
         row.listening = listening
     if approval_mode is not None:

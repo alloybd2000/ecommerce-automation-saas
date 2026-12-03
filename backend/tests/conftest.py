@@ -80,6 +80,7 @@ def settings(database_url: str, request: pytest.FixtureRequest) -> Settings:
         owner_telegram_id=None,
         # Flush an album as soon as the job runs; tests send every part before that.
         album_quiet_seconds=0,
+        listener_reconnect_min_seconds=0.01,
         jobs_run_worker=False,
         # Retry transient failures immediately so tests don't wait on backoff.
         jobs_retry_base_delay_seconds=0,

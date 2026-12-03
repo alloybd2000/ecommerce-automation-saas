@@ -364,6 +364,10 @@ class ListenedChannel(Base):
     listening: Mapped[bool] = mapped_column(Boolean, server_default=false())
     # app.listener.channels.ApprovalMode (manual / auto_when_clean)
     approval_mode: Mapped[str] = mapped_column(String(32), server_default="manual")
+    # The latest of the chat's messages the listener has handled: catch-up after downtime
+    # starts after it. Set to the chat's latest message when first switched on (no
+    # backlog); null until then.
+    last_seen_message_id: Mapped[int | None] = mapped_column(BigInteger)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

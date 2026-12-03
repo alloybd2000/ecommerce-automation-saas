@@ -18,6 +18,7 @@ import functools
 import logging
 import uuid
 from collections.abc import AsyncIterator, Sequence
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -25,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.jobs import Jobs
 from app.links.merchants import enabled_adapters
-from app.listener import connection, pickups
+from app.listener import catch_up, connection, pickups
 from app.listener.connection import ActiveSession
 from app.listener.mtproto import (
     ChannelPost,
@@ -182,7 +183,7 @@ class Listener:
     async def _keep_listening(self, user_id: uuid.UUID) -> None:
         """Keep the operator's client listening until their connection is gone or expired,
         reconnecting with backoff after errors and dropped connections."""
-        delay = 1.0
+        delay = self._settings.listener_reconnect_min_seconds
         connected = self._connected.setdefault(user_id, asyncio.Event())
         while True:
             active: ActiveSession | None = None
@@ -193,9 +194,12 @@ class Listener:
                 async with self._mtproto.connect(active.session) as client:
                     self._live[user_id] = (client, active)
                     connected.set()
-                    delay = 1.0
+                    delay = self._settings.listener_reconnect_min_seconds
                     logger.info("listener connected to Telegram")
-                    await client.listen(functools.partial(self._on_post, user_id, client))
+                    await client.listen(
+                        functools.partial(self._on_post, user_id, client),
+                        functools.partial(self._catch_up, user_id, client),
+                    )
                 logger.warning("listener disconnected; reconnecting")
             except connection.ListenerUnavailable:
                 logger.info("listener stopped: no active connection")
@@ -214,6 +218,16 @@ class Listener:
                 self._live.pop(user_id, None)
             await asyncio.sleep(delay)
             delay = min(delay * 2, _MAX_BACKOFF_SECONDS)
+
+    async def _catch_up(self, user_id: uuid.UUID, client: Client) -> None:
+        await catch_up.catch_up(
+            self._sessionmaker,
+            self._jobs,
+            client,
+            user_id,
+            self._forwarding,
+            window=timedelta(minutes=self._settings.listener_catch_up_minutes),
+        )
 
     async def _on_post(self, user_id: uuid.UUID, client: Client, post: ChannelPost) -> None:
         if post.chat_id not in self._chats.get(user_id, frozenset()):

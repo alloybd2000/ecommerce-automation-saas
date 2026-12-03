@@ -99,6 +99,12 @@ class FakeMtproto:
     configured: bool = True
     # Posts by (chat ID, message ID), and the forwards and deletions clients made.
     posted: dict[tuple[int, int], FakePost] = field(default_factory=dict)
+    # Each chat's posts (an album as one), by their first message ID.
+    history: dict[int, dict[int, tuple[FakePost, ...]]] = field(default_factory=dict)
+    # Called inside each history read: a post arriving live during catch-up.
+    during_history: Any = None
+    # Sessions whose client has caught up and listens.
+    _ready: set[str] = field(default_factory=set)
     forwards: list[FakeForward] = field(default_factory=list)
     deleted_own: list[tuple[str | int, int]] = field(default_factory=list)
     # The next forwards fail like this (once each).
@@ -236,8 +242,8 @@ class FakeMtproto:
         yield FakeClient(self, session)
 
     def listening(self, phone: str) -> bool:
-        """A client of the account's is listening for posts."""
-        return any(self.sessions[key].phone == phone for key in self._listening)
+        """A client of the account's has caught up and is listening for posts."""
+        return any(self.sessions[key].phone == phone for key in self._ready)
 
     async def wait_listening(self, phone: str) -> None:
         """Wait until a client of the account listens (the listener starts in the
@@ -250,20 +256,19 @@ class FakeMtproto:
     async def post(self, chat_id: int, *posts: FakePost) -> None:
         """Someone posts in a chat: one message, or an album of several. Every listening
         client whose account is in the chat hears it, once, and finishes handling it."""
-        for post in posts:
-            self.posted[(chat_id, post.message_id)] = post
-        heard = ChannelPost(
-            chat_id=chat_id,
-            message_ids=tuple(p.message_id for p in posts),
-            urls=tuple(url for p in posts for url in p.urls()),
-            date=posts[0].date,
-            sender_id=posts[0].sender_id,
-            via_bot_id=posts[0].via_bot_id,
-        )
+        heard = self.post_unheard(chat_id, *posts)
         for session, on_post in list(self._listening.items()):
             account = self.accounts[self.sessions[session].phone]
             if any(d.chat_id == chat_id for d in account.dialogs):
                 await on_post(heard)
+
+    def post_unheard(self, chat_id: int, *posts: FakePost) -> ChannelPost:
+        """Someone posts in a chat, and no client hears it live (the listener was down or
+        missed it): only reading the chat's history finds it."""
+        for post in posts:
+            self.posted[(chat_id, post.message_id)] = post
+        self.history.setdefault(chat_id, {})[posts[0].message_id] = posts
+        return _channel_post(chat_id, posts)
 
     def _kind(self, account: FakeAccount, chat_id: int) -> ChatKind:
         return next(d.kind for d in account.dialogs if d.chat_id == chat_id)
@@ -333,10 +338,12 @@ class FakeClient:
         self.fake._alive(self.session)
         return list(self._account.dialogs)
 
-    async def listen(self, on_post: Any) -> None:
+    async def listen(self, on_post: Any, on_ready: Any) -> None:
         self.fake._alive(self.session)
         self.fake._listening[self.session] = on_post
         try:
+            await on_ready()
+            self.fake._ready.add(self.session)
             # Until the session ends (end_sessions, log_out: plain helpers, so polled), or
             # the connection drops.
             while not self.fake.sessions[self.session].logged_out:  # noqa: ASYNC110
@@ -347,6 +354,19 @@ class FakeClient:
             raise LoginRefused(Refusal.SESSION_ENDED)
         finally:
             self.fake._listening.pop(self.session, None)
+            self.fake._ready.discard(self.session)
+
+    async def history(self, chat_id: int, after_id: int) -> list[ChannelPost]:
+        self.fake._alive(self.session)
+        if self.fake.during_history is not None:
+            await self.fake.during_history()
+        found = self.fake.history.get(chat_id, {})
+        return [_channel_post(chat_id, found[first]) for first in sorted(found) if first > after_id]
+
+    async def latest_message_id(self, chat_id: int) -> int | None:
+        self.fake._alive(self.session)
+        found = self.fake.history.get(chat_id, {})
+        return max((p.message_id for posts in found.values() for p in posts), default=None)
 
     async def forward(
         self, from_chat_id: int, message_ids: Sequence[int], to: str | int
@@ -364,3 +384,14 @@ class FakeClient:
     async def delete_own(self, chat: str | int, message_ids: Sequence[int]) -> None:
         self.fake._alive(self.session)
         self.fake.deleted_own += [(chat, m) for m in message_ids]
+
+
+def _channel_post(chat_id: int, posts: tuple[FakePost, ...]) -> ChannelPost:
+    return ChannelPost(
+        chat_id=chat_id,
+        message_ids=tuple(p.message_id for p in posts),
+        urls=tuple(url for p in posts for url in p.urls()),
+        date=posts[0].date,
+        sender_id=posts[0].sender_id,
+        via_bot_id=posts[0].via_bot_id,
+    )

@@ -162,6 +162,16 @@ class Jobs:
                 "listener_expiry_alert", queueing_lock=f"listener_expiry_alert:{user_id}"
             ).defer_async(user_id=str(user_id))
 
+    async def defer_catch_up_note(
+        self, user_id: uuid.UUID, *, skipped: int, offline_seconds: int, window_minutes: int
+    ) -> None:
+        await self._app.configure_task("catch_up_note").defer_async(
+            user_id=str(user_id),
+            skipped=skipped,
+            offline_seconds=offline_seconds,
+            window_minutes=window_minutes,
+        )
+
     async def defer_delete_listener_forward(self, pickup_id: uuid.UUID) -> None:
         with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
             await self._app.configure_task(

@@ -154,10 +154,20 @@ class Client(Protocol):
         """Every chat the account is in."""
         ...
 
-    async def listen(self, on_post: OnPost) -> None:
+    async def listen(self, on_post: OnPost, on_ready: Callable[[], Awaitable[None]]) -> None:
         """Call `on_post` for each new post in the account's channels and groups (not its
-        private chats), until the connection ends (it then returns) or this is
-        cancelled."""
+        private chats), until the connection ends (it then returns) or this is cancelled.
+        `on_ready` runs once posts are being heard, before waiting on them: catching up
+        then misses nothing in between."""
+        ...
+
+    async def history(self, chat_id: int, after_id: int) -> list[ChannelPost]:
+        """The chat's posts after message `after_id`, oldest first, an album as one post
+        (at most the newest 1,000 messages)."""
+        ...
+
+    async def latest_message_id(self, chat_id: int) -> int | None:
+        """The chat's latest message ID; None if it has none."""
         ...
 
     async def forward(

@@ -1,7 +1,7 @@
 """Mtproto (app.listener.mtproto) through Telethon. The only module that imports it."""
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
@@ -23,6 +23,9 @@ from app.listener.mtproto import (
     SignedIn,
     TelegramUnreachable,
 )
+
+# Catch-up reads at most this many (the newest) missed messages per chat.
+_HISTORY_LIMIT = 1000
 
 
 @contextmanager
@@ -117,7 +120,7 @@ class _TelethonClient:
         with _translated():
             return [_dialog(dialog) async for dialog in self._client.iter_dialogs()]
 
-    async def listen(self, on_post: OnPost) -> None:
+    async def listen(self, on_post: OnPost, on_ready: Callable[[], Awaitable[None]]) -> None:
         async def single(event: Any) -> None:
             if event.message.grouped_id is None:  # an album's parts come as one Album event
                 await on_post(_post([event.message]))
@@ -135,11 +138,42 @@ class _TelethonClient:
         for handler, event in handlers:
             self._client.add_event_handler(handler, event)
         try:
+            # Telethon runs the handlers by itself meanwhile: live posts keep coming.
+            await on_ready()
             with _translated():
                 await self._client.run_until_disconnected()
         finally:
             for handler, event in handlers:
                 self._client.remove_event_handler(handler, event)
+
+    async def history(self, chat_id: int, after_id: int) -> list[ChannelPost]:
+        with _translated():
+            # The newest missed messages matter most: read newest first, then in order.
+            messages = [
+                m
+                async for m in self._client.iter_messages(
+                    chat_id, min_id=after_id, limit=_HISTORY_LIMIT
+                )
+            ]
+        messages.reverse()
+        posts: list[ChannelPost] = []
+        album: list[Any] = []
+        for message in messages:
+            if album and message.grouped_id != album[0].grouped_id:
+                posts.append(_post(album))
+                album = []
+            if message.grouped_id is None:
+                posts.append(_post([message]))
+            else:
+                album.append(message)
+        if album:
+            posts.append(_post(album))
+        return posts
+
+    async def latest_message_id(self, chat_id: int) -> int | None:
+        with _translated():
+            latest = await self._client.get_messages(chat_id, limit=1)
+        return latest[0].id if latest else None
 
     async def forward(
         self, from_chat_id: int, message_ids: Sequence[int], to: str | int

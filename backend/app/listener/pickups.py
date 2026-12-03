@@ -57,6 +57,13 @@ def _has_merchant_link(post: ChannelPost, adapters: Sequence[MerchantAdapter]) -
     return any(adapter.matches(url) for url in post.urls for adapter in adapters)
 
 
+def worth_forwarding(post: ChannelPost, forwarding: ForwardingSettings) -> bool:
+    """A post with a link of an enabled merchant, and not the bot's own."""
+    if forwarding.bot_id in (post.sender_id, post.via_bot_id):
+        return False
+    return _has_merchant_link(post, forwarding.adapters)
+
+
 async def may_use_bot(db: AsyncSession, user_id: uuid.UUID) -> int | None:
     """The operator's own Telegram user ID (their chat with the bot), while they may still
     use the bot; None once they are off the allowlist."""
@@ -75,7 +82,9 @@ async def handle_post(
     forwarding: ForwardingSettings,
 ) -> None:
     """A post heard in one of the operator's chats: forward it to the bot if it is in a
-    listened channel, not the bot's own, and has a link of an enabled merchant."""
+    listened channel, not the bot's own, and has a link of an enabled merchant. Then the
+    channel's last seen message is this one (catch-up starts after it), unless Telegram
+    ended the session first (LoginRefused): catch-up after reconnecting finds it."""
     with log_context(operator_id=user_id, chat_id=post.chat_id, message_id=post.message_ids[0]):
         async with sessionmaker() as db:
             channel_id = await db.scalar(
@@ -95,28 +104,60 @@ async def handle_post(
             )
             pickup_id = await _pick_up(db, user_id, channel_id, post, forwarding)
             await db.commit()
-        if pickup_id is None:
-            return
-        try:
-            forwarded = await _forward(sessionmaker, client, pickup_id, post, forwarding)
-        except LoginRefused:
-            await _drop(sessionmaker, pickup_id)
-            raise
-        if forwarded is None:
-            await _drop(sessionmaker, pickup_id)
-            return
-        async with sessionmaker() as db:
-            matched = await db.scalar(
-                update(ListenerPickup)
-                .where(ListenerPickup.id == pickup_id)
-                .values(forwarded_message_ids=forwarded)
-                .returning(ListenerPickup.matched)
+        if pickup_id is not None:
+            await _forward_picked_up(sessionmaker, jobs, client, pickup_id, post, forwarding)
+        await mark_seen(sessionmaker, user_id, post.chat_id, max(post.message_ids))
+
+
+async def mark_seen(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    user_id: uuid.UUID,
+    chat_id: int,
+    message_id: int,
+) -> None:
+    """The listener has handled the channel's posts up to `message_id` (never backwards:
+    live and catch-up posts may be handled out of order)."""
+    async with sessionmaker() as db:
+        await db.execute(
+            update(ListenedChannel)
+            .where(ListenedChannel.user_id == user_id, ListenedChannel.chat_id == chat_id)
+            .values(
+                last_seen_message_id=func.greatest(
+                    func.coalesce(ListenedChannel.last_seen_message_id, 0), message_id
+                )
             )
-            await db.commit()
-        logger.info("listened post forwarded to the bot")
-        if matched:
-            # The bot had it already (the webhook can beat `forward` returning).
-            await jobs.defer_delete_listener_forward(pickup_id)
+        )
+        await db.commit()
+
+
+async def _forward_picked_up(
+    sessionmaker: async_sessionmaker[AsyncSession],
+    jobs: Jobs,
+    client: Client,
+    pickup_id: uuid.UUID,
+    post: ChannelPost,
+    forwarding: ForwardingSettings,
+) -> None:
+    try:
+        forwarded = await _forward(sessionmaker, client, pickup_id, post, forwarding)
+    except LoginRefused:
+        await _drop(sessionmaker, pickup_id)
+        raise
+    if forwarded is None:
+        await _drop(sessionmaker, pickup_id)
+        return
+    async with sessionmaker() as db:
+        matched = await db.scalar(
+            update(ListenerPickup)
+            .where(ListenerPickup.id == pickup_id)
+            .values(forwarded_message_ids=forwarded)
+            .returning(ListenerPickup.matched)
+        )
+        await db.commit()
+    logger.info("listened post forwarded to the bot")
+    if matched:
+        # The bot had it already (the webhook can beat `forward` returning).
+        await jobs.defer_delete_listener_forward(pickup_id)
 
 
 async def _drop(sessionmaker: async_sessionmaker[AsyncSession], pickup_id: uuid.UUID) -> None:
@@ -142,11 +183,8 @@ async def _pick_up(
     if is_destination is not None:
         logger.warning("listened channel is a destination channel; post skipped")
         return None
-    if forwarding.bot_id in (post.sender_id, post.via_bot_id):
-        logger.debug("bot's own post skipped")
-        return None
-    if not _has_merchant_link(post, forwarding.adapters):
-        logger.debug("post without a merchant link skipped")
+    if not worth_forwarding(post, forwarding):
+        logger.debug("post without a merchant link, or the bot's own, skipped")
         return None
     if await may_use_bot(db, user_id) is None:
         logger.info("operator may no longer use the bot; post skipped")
