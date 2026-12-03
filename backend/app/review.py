@@ -11,7 +11,7 @@ import procrastinate
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import drafts, publishing
+from app import drafts, publishing, publishing_settings
 from app.config import Settings
 from app.identity import resolve_operator
 from app.jobs import Jobs, tasks
@@ -115,7 +115,12 @@ async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> 
         )
         await converter.convert(uuid.UUID(draft_id), adapters)
         await _show_for_review(
-            sessionmaker, telegram, dependencies["jobs"], uuid.UUID(draft_id), adapters
+            sessionmaker,
+            telegram,
+            dependencies["jobs"],
+            uuid.UUID(draft_id),
+            adapters,
+            limit_window=timedelta(seconds=settings.auto_publish_limit_window_seconds),
         )
 
 
@@ -147,6 +152,8 @@ async def _show_for_review(
     jobs: Jobs,
     draft_id: uuid.UUID,
     adapters: Sequence[MerchantAdapter],
+    *,
+    limit_window: timedelta,
 ) -> None:
     """Show the converted draft: its preview, then the summary with the review buttons,
     and the draft is ready. Each step is recorded once done, so a retry of the job does
@@ -160,7 +167,9 @@ async def _show_for_review(
             links = await link_results(session, draft.id)
             content = converted_content(draft, links)
             failed = has_failed_links(links)
-            if await _auto_publish(session, telegram, jobs, draft, content, failed=failed):
+            if await _auto_publish(
+                session, telegram, jobs, draft, content, failed=failed, limit_window=limit_window
+            ):
                 return
             if not draft.preview_message_ids:
                 draft.preview_message_ids = await drafts.send_post(telegram, chat_id, content)
@@ -176,7 +185,11 @@ async def _show_for_review(
                 await session.commit()
                 logger.info("preview updated")
                 await session.refresh(draft, with_for_update=True)
-            lines = [*await _picked_up_from(session, draft), *link_summary(links, adapters)]
+            lines = [
+                *([draft.review_note] if draft.review_note else []),
+                *await _picked_up_from(session, draft),
+                *link_summary(links, adapters),
+            ]
             if draft.summary_message_id is not None and not await _edit_summary(
                 telegram, draft, lines, failed_links=failed
             ):
@@ -206,10 +219,13 @@ async def _auto_publish(
     content: ForwardedContent,
     *,
     failed: bool,
+    limit_window: timedelta,
 ) -> bool:
     """Publish a draft at once, with no preview or review, if it is in auto mode and
-    clean: no failed links, and within Telegram's limits. Only before it was ever shown
-    (a draft retried from review stays in review). False when it goes to review."""
+    clean: no failed links, and within Telegram's limits; and under the operator's
+    auto-publish limit (over it, the draft is Manual, with a note). Only before it was
+    ever shown (a draft retried from review stays in review). False when it goes to
+    review."""
     if (
         draft.approval_mode != ApprovalMode.AUTO_WHEN_CLEAN
         or failed
@@ -219,7 +235,24 @@ async def _auto_publish(
     ):
         return False
     draft.publishable_content = content.to_json()
+    if not await publishing.has_channels(session, draft.user_id):
+        logger.info("auto mode, but no destination channels: shown for review")
+        return False
+    reached = await publishing_settings.take_auto_publish_slot(
+        session, draft.user_id, window=limit_window
+    )
+    if reached is not None:
+        draft.approval_mode = ApprovalMode.MANUAL
+        draft.review_note = f"Auto-publish limit reached ({reached.limit}/h)"
+        # Committed now: the operator's lock isn't held while the preview is sent.
+        await session.commit()
+        await session.refresh(draft, with_for_update=True)
+        logger.info("auto-publish limit reached: shown for review")
+        return False
     if not await publishing.start(session, draft):
+        # The channels went meanwhile: no slot taken, and the draft goes to review.
+        await session.rollback()
+        await session.refresh(draft, with_for_update=True)
         logger.info("auto mode, but no destination channels: shown for review")
         return False
     title = await _listened_title(session, draft)

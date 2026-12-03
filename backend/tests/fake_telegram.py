@@ -8,7 +8,7 @@ import itertools
 import json
 import time
 from collections import defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -60,6 +60,7 @@ class FakeTelegram:
     _crash_after: set[str] = field(default_factory=set)
     _time_out_after: set[str] = field(default_factory=set)
     _broken: defaultdict[str, int] = field(default_factory=lambda: defaultdict(int))
+    _while_next: dict[str, Callable[[], Awaitable[None]]] = field(default_factory=dict)
     channels: dict[int, FakeChannel] = field(default_factory=dict)
     # (chat ID, message ID) of messages the bot deleted.
     deleted: set[tuple[int, int]] = field(default_factory=set)
@@ -118,6 +119,11 @@ class FakeTelegram:
         like a bug in the app or a library."""
         self._broken[method] += times
 
+    def while_next(self, method: str, action: Callable[[], Awaitable[None]]) -> None:
+        """Run `action` when the next `method` request arrives, before it is answered:
+        something happening at the same moment as that call."""
+        self._while_next[method] = action
+
     async def wait_for(self, method: str) -> list[dict[str, Any]]:
         """Wait until at least one `method` request has been delivered."""
         async with self._arrived:
@@ -151,6 +157,8 @@ class FakeTelegram:
     async def _handle(self, request: httpx.Request) -> httpx.Response:
         method = request.url.path.rsplit("/", 1)[-1]
         payload = json.loads(request.content) if request.content else {}
+        if (action := self._while_next.pop(method, None)) is not None:
+            await action()
         if self._broken[method]:
             self._broken[method] -= 1
             self.requests.append(SentRequest(method, payload, delivered=False))

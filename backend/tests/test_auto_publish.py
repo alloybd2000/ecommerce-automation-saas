@@ -205,7 +205,11 @@ async def test_publishing_settings_default_to_manual_and_a_30_minute_catch_up(
 
     response = await portal.http.get("/api/publishing-settings")
 
-    assert response.json() == {"manual_forward_approval_mode": "manual", "catch_up_minutes": 30}
+    assert response.json() == {
+        "manual_forward_approval_mode": "manual",
+        "catch_up_minutes": 30,
+        "auto_publish_limit": 200,
+    }
 
 
 async def test_an_auto_draft_too_long_for_telegram_goes_to_review(

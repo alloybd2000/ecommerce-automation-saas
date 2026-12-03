@@ -63,6 +63,8 @@ export type PublishingSettings = {
   manual_forward_approval_mode: ApprovalMode;
   /** Catch-up after downtime picks up missed posts at most this many minutes old. */
   catch_up_minutes: number;
+  /** At most this many drafts auto-published per rolling hour; null for no limit. */
+  auto_publish_limit: number | null;
 };
 
 /** A channel or group the listener account is in (or was, when `joined` is false). */

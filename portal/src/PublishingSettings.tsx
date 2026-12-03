@@ -4,7 +4,7 @@ import { Alert, Button, Card, CardHeader, Icon, Input, LoadingRow } from "./ui";
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 422) {
-    return "Enter a catch-up window between 1 and 1440 minutes.";
+    return "Enter a catch-up window of 1–1440 minutes, and a limit of 1–10000 (or leave it empty).";
   }
   return "Something went wrong. Please try again.";
 }
@@ -14,6 +14,7 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [mode, setMode] = useState<ApprovalMode>("manual");
   const [minutes, setMinutes] = useState("30");
+  const [limit, setLimit] = useState("200");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -22,6 +23,7 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
     setSettings(loaded);
     setMode(loaded.manual_forward_approval_mode);
     setMinutes(String(loaded.catch_up_minutes));
+    setLimit(loaded.auto_publish_limit === null ? "" : String(loaded.auto_publish_limit));
   };
 
   useEffect(() => {
@@ -41,6 +43,7 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
         await api.updatePublishingSettings(csrfToken, {
           manual_forward_approval_mode: mode,
           catch_up_minutes: Number(minutes),
+          auto_publish_limit: limit.trim() === "" ? null : Number(limit),
         }),
       );
       setSaved(true);
@@ -94,6 +97,22 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
             />
             <span className="mt-1 block text-xs text-fg-muted">
               After the listener was offline, posts older than this are skipped and counted.
+            </span>
+          </label>
+          <label className="block">
+            <span className="text-sm font-medium text-fg">Auto-publish limit (per hour)</span>
+            <Input
+              type="number"
+              min={1}
+              max={10000}
+              value={limit}
+              placeholder="No limit"
+              onChange={(e) => setLimit(e.target.value)}
+              className="mt-1 max-w-32"
+            />
+            <span className="mt-1 block text-xs text-fg-muted">
+              Drafts over it wait for your review, so a runaway channel can't flood yours. Leave
+              empty for no limit.
             </span>
           </label>
           {error && <Alert tone="error">{error}</Alert>}

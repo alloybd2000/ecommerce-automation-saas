@@ -18,6 +18,8 @@ class SettingsChanges(BaseModel):
     manual_forward_approval_mode: ApprovalMode | None = None
     # A day at most: older missed posts are no deals any more.
     catch_up_minutes: Annotated[int, Field(ge=1, le=1440)] | None = None
+    # Null: no limit. Left out: unchanged.
+    auto_publish_limit: Annotated[int, Field(ge=1, le=10000)] | None = None
 
 
 @router.get("")
@@ -35,6 +37,11 @@ async def update_settings(
             session.user_id,
             manual_forward_approval_mode=body.manual_forward_approval_mode,
             catch_up_minutes=body.catch_up_minutes,
+            auto_publish_limit=(
+                body.auto_publish_limit
+                if "auto_publish_limit" in body.model_fields_set
+                else publishing_settings.UNCHANGED
+            ),
         )
     )
 
@@ -43,4 +50,5 @@ def _json(view: SettingsView) -> dict[str, Any]:
     return {
         "manual_forward_approval_mode": view.manual_forward_approval_mode.value,
         "catch_up_minutes": view.catch_up_minutes,
+        "auto_publish_limit": view.auto_publish_limit,
     }

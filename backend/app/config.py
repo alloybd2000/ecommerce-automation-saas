@@ -106,6 +106,8 @@ class Settings(DatabaseSettings):
     # latest forward attempt started at most this long ago; pickups are kept this long.
     listener_pickup_match_seconds: float = 10 * 60
     listener_pickup_keep_seconds: float = 24 * 60 * 60
+    # The auto-publish limit counts drafts over this rolling window (an hour).
+    auto_publish_limit_window_seconds: float = 60 * 60
     # The listener reconnects after this long at first, doubling up to 5 minutes.
     listener_reconnect_min_seconds: float = 1.0
 

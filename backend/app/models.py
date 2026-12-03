@@ -117,6 +117,8 @@ class Draft(Base):
     # Set when the draft starts auto-publishing, unshown: where it came from, as its
     # result line names it (the listened channel's title then, or "your forward").
     auto_published_from: Mapped[str | None] = mapped_column(String(255))
+    # A line for the top of the review summary: why an auto draft waits for review.
+    review_note: Mapped[str | None] = mapped_column(String(255))
     # The message under the preview with the review buttons, edited with the result.
     summary_message_id: Mapped[int | None] = mapped_column(BigInteger)
     # "Converting…", sent when work on the draft starts; deleted once the preview is up.
@@ -431,6 +433,21 @@ class PublishingSettings(Base):
     manual_forward_approval_mode: Mapped[str] = mapped_column(String(32), server_default="manual")
     # Catch-up after downtime picks up missed posts at most this many minutes old.
     catch_up_minutes: Mapped[int] = mapped_column(Integer, server_default="30")
+    # At most this many drafts auto-published per rolling hour; null for no limit.
+    auto_publish_limit: Mapped[int | None] = mapped_column(Integer, server_default="200")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class AutoPublishEvent(Base):
+    """A draft of the operator's started auto-publishing. Drafts are deleted once
+    finished, so the auto-publish limit counts these; kept an hour."""
+
+    __tablename__ = "auto_publish_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_auto_publish_events_user_at", "user_id", "at"),)

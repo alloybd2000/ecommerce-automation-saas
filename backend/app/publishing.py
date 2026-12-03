@@ -57,6 +57,13 @@ MAYBE_POSTED = "may have been posted; check the channel"
 INLINE_WAIT_SECONDS = 3.0
 
 
+async def has_channels(db: AsyncSession, user_id: uuid.UUID) -> bool:
+    """Whether the operator has a destination channel to publish to."""
+    return (
+        await db.scalar(select(Channel.id).where(Channel.user_id == user_id).limit(1))
+    ) is not None
+
+
 async def start(db: AsyncSession, draft: Draft) -> bool:
     """Queue one delivery per destination channel of the draft's operator and mark the
     draft publishing; the caller commits. False (and nothing changes) when the operator
