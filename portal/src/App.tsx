@@ -2,6 +2,7 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { ApiError, api, type Me, type TelegramLoginData } from "./api";
 import { Channels } from "./Channels";
 import { DarazConnection } from "./DarazConnection";
+import { ListenerConnection } from "./ListenerConnection";
 import { RequestAccess } from "./RequestAccess";
 import { TelegramLoginButton } from "./TelegramLoginButton";
 import { ThemeToggle } from "./theme";
@@ -83,12 +84,13 @@ export function App() {
           <h1 className="text-xl font-semibold tracking-tight text-fg">Settings</h1>
           <p className="mt-0.5 text-sm text-fg-muted">
             Logged in as <span className="font-medium text-fg">{state.me.display_name}</span>.
-            Connect your Daraz affiliate account and choose where the bot publishes.
+            Connect your Daraz affiliate account, choose where the bot publishes, and connect the Telegram account that listens to master channels.
           </p>
         </div>
         {state.error && <Alert tone="error">{state.error}</Alert>}
         <DarazConnection csrfToken={state.me.csrf_token} />
         <Channels csrfToken={state.me.csrf_token} />
+        <ListenerConnection csrfToken={state.me.csrf_token} />
       </main>
     </div>
   );

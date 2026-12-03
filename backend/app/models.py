@@ -284,3 +284,52 @@ class ConnectionExpiry(Base):
     # When the expired credentials were saved, and when they were found expired.
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ListenerConnection(Base):
+    """An operator's listener connection: their own Telegram account, which the system
+    uses to read listened channels and forward their posts to the bot (ADR-0005). No row
+    means not connected; disconnecting deletes the row and with it the session."""
+
+    __tablename__ = "listener_connections"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), unique=True
+    )
+    # The Telethon session string, sealed by app.vault: it gives full control of the
+    # account, so it is never stored in the clear or returned.
+    secret: Mapped[bytes] = mapped_column(LargeBinary)
+    # The account: one Telegram account listens for one operator only.
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    display_name: Mapped[str] = mapped_column(String(255))
+    username: Mapped[str | None] = mapped_column(String(64))
+    # app.listener.connection.ListenerState (active / expired)
+    status: Mapped[str] = mapped_column(String(32))
+    connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    # When the session was found expired (null while active), and when the operator was
+    # alerted: one alert until they connect again.
+    expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the listener last received a post from a listened channel.
+    last_post_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ListenerLogin(Base):
+    """A listener login the operator has started in the portal and not finished: Telegram
+    sent a code, and maybe asked for the 2FA password. One per operator; a new start
+    replaces it. Removed when it succeeds, is cancelled, or must start again."""
+
+    __tablename__ = "listener_logins"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    phone: Mapped[str] = mapped_column(String(32))
+    phone_code_hash: Mapped[str] = mapped_column(String(255))
+    # The half-logged-in session string between steps, sealed by app.vault.
+    secret: Mapped[bytes] = mapped_column(LargeBinary)
+    # app.listener.connection.LoginStep (code / password)
+    step: Mapped[str] = mapped_column(String(16))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

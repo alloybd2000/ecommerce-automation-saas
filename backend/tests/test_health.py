@@ -8,7 +8,12 @@ async def test_health_reports_the_database_reachable(client: httpx.AsyncClient) 
     response = await client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "database": "ok", "connections": []}
+    assert response.json() == {
+        "status": "ok",
+        "database": "ok",
+        "connections": [],
+        "listeners": [],
+    }
 
 
 async def test_health_reports_an_unreachable_database(settings: Settings) -> None:

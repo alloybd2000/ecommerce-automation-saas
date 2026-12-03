@@ -1,5 +1,6 @@
-"""GET /health: whether the database is reachable, and each operator's merchant
-connections (so the system owner sees when an operator's Daraz connection has expired)."""
+"""GET /health: whether the database is reachable, and each operator's merchant and
+listener connections (so the system owner sees when an operator's Daraz connection or
+listener account has expired)."""
 
 import asyncio
 import logging
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import connections
 from app.links.merchants import enabled_adapters
+from app.listener import connection as listener
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +31,7 @@ async def health(request: Request) -> JSONResponse:
                 await connection.execute(text("SELECT 1"))
             async with sessionmaker() as db:
                 found = await connections.of_every_operator(db, enabled_adapters())
+                listeners = await listener.of_every_operator(db)
     except Exception:
         logger.warning("health check: database unreachable", exc_info=True)
         return JSONResponse({"status": "error", "database": "unreachable"}, status_code=503)
@@ -37,8 +40,22 @@ async def health(request: Request) -> JSONResponse:
             "status": "ok",
             "database": "ok",
             "connections": [_connection(user_id, view) for user_id, view in found],
+            "listeners": [_listener(user_id, view) for user_id, view in listeners],
         }
     )
+
+
+def _when(at: datetime | None) -> str | None:
+    return at.isoformat() if at is not None else None
+
+
+def _listener(user_id: uuid.UUID, view: listener.ListenerView) -> dict[str, Any]:
+    return {
+        "operator_id": str(user_id),
+        "status": view.state.value,
+        "last_post_at": _when(view.last_post_at),
+        "expired_at": _when(view.expired_at),
+    }
 
 
 def _connection(user_id: uuid.UUID, view: connections.ConnectionView) -> dict[str, Any]:

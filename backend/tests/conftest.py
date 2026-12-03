@@ -17,6 +17,7 @@ from app.config import Settings, libpq_url, sqlalchemy_url
 from app.identity import allowlist_telegram_user, remove_from_allowlist
 from app.main import create_app
 from tests.fake_daraz import FakeDaraz
+from tests.fake_mtproto import FakeMtproto
 from tests.fake_telegram import FakeTelegram
 from tests.fake_web import FakeWeb
 from tests.telegram_login import signed_login
@@ -119,10 +120,16 @@ def fake_web(outbound_http: respx.MockRouter, fake_daraz: FakeDaraz) -> FakeWeb:
 
 
 @pytest.fixture
+def fake_mtproto() -> FakeMtproto:
+    """Operators' Telegram accounts, as the listener reaches them."""
+    return FakeMtproto()
+
+
+@pytest.fixture
 async def app(
-    settings: Settings, fake_telegram: FakeTelegram, fake_web: FakeWeb
+    settings: Settings, fake_telegram: FakeTelegram, fake_web: FakeWeb, fake_mtproto: FakeMtproto
 ) -> AsyncIterator[FastAPI]:
-    application = create_app(settings)
+    application = create_app(settings, mtproto=fake_mtproto)
     async with application.router.lifespan_context(application):
         yield application
 
@@ -268,6 +275,26 @@ class Portal:
         return await self.http.delete(
             "/api/connections/daraz", headers={"X-CSRF-Token": self.csrf_token}
         )
+
+    async def listener(self) -> dict[str, Any]:
+        response = await self.http.get("/api/listener")
+        response.raise_for_status()
+        listener: dict[str, Any] = response.json()
+        return listener
+
+    async def listener_step(self, step: str, **body: str) -> httpx.Response:
+        """A listener login step: `login` (phone), `login/code` or `login/password`."""
+        return await self.http.post(
+            f"/api/listener/{step}", json=body, headers={"X-CSRF-Token": self.csrf_token}
+        )
+
+    async def cancel_listener_login(self) -> httpx.Response:
+        return await self.http.delete(
+            "/api/listener/login", headers={"X-CSRF-Token": self.csrf_token}
+        )
+
+    async def disconnect_listener(self) -> httpx.Response:
+        return await self.http.delete("/api/listener", headers={"X-CSRF-Token": self.csrf_token})
 
 
 LogIn = Callable[[int], Awaitable[Portal]]

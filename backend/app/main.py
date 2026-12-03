@@ -14,9 +14,12 @@ from app.jobs import Jobs
 from app.links.conversion import MerchantPacer
 from app.links.expander import LinkExpander
 from app.links.merchants import merchant_http_client
+from app.listener.mtproto import Mtproto
+from app.listener.telethon_mtproto import TelethonMtproto
 from app.portal.api import router as portal_router
 from app.portal.channels import router as channels_router
 from app.portal.connections import router as connections_router
+from app.portal.listener import router as listener_router
 from app.telegram.client import TelegramClient
 from app.telegram.rate_limit import Limits, SendRateLimiter
 from app.telegram.webhook import router as telegram_router
@@ -26,7 +29,8 @@ from app.vault import Vault
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, mtproto: Mtproto | None = None) -> FastAPI:
+    """`mtproto`: how the system acts as operators' Telegram accounts (tests pass a fake)."""
     settings = settings or Settings()
     # Built first: a malformed master key stops the service at start.
     vault = Vault(settings.credentials_master_key)
@@ -90,10 +94,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Affiliate Post Automation", lifespan=lifespan)
     app.state.settings = settings
     app.state.vault = vault
+    app.state.mtproto = mtproto or TelethonMtproto(
+        settings.telegram_api_id,
+        settings.telegram_api_hash,
+        timeout_seconds=settings.listener_timeout_seconds,
+    )
     app.include_router(health_router)
     app.include_router(telegram_router)
     app.include_router(portal_router)
     app.include_router(channels_router)
     app.include_router(connections_router)
+    app.include_router(listener_router)
     app.include_router(tick_router)
     return app

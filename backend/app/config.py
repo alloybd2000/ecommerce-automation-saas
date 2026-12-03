@@ -88,6 +88,17 @@ class Settings(DatabaseSettings):
     # so this caps the messages a flood of made-up IDs could send the owner.
     access_requests_max_per_hour: int = 20
 
+    # The system's Telegram application (https://my.telegram.org → API development tools),
+    # which listener connections log in through (ADR-0005). Unset, operators can't connect
+    # a listener account.
+    telegram_api_id: int | None = None
+    telegram_api_hash: str = ""
+    # Connecting a listener account takes steps (phone, code, maybe a 2FA password); a
+    # login left unfinished this long has to start again.
+    listener_login_seconds: float = 10 * 60
+    # Calls to Telegram while connecting or disconnecting a listener account.
+    listener_timeout_seconds: float = 15.0
+
     log_level: str = "INFO"
 
     @property

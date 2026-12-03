@@ -43,6 +43,20 @@ export type ConnectionTest = {
   error: string | null;
 };
 
+/** The operator's listener connection: their Telegram account that reads master channels.
+ * Status and account only; the session never comes back. */
+export type Listener = {
+  status: ConnectionStatus;
+  account: { telegram_user_id: number; name: string; username: string | null } | null;
+  connected_at: string | null;
+  /** When the listener last received a post from a listened channel. */
+  last_post_at: string | null;
+  expired_at: string | null;
+  last_error: string | null;
+  /** A login in progress: Telegram sent a code, or asked for the 2FA password. */
+  login: { step: "code" | "password"; phone: string; expires_at: string } | null;
+};
+
 export type TelegramLoginData = Record<string, string | number>;
 
 export class ApiError extends Error {
@@ -126,6 +140,32 @@ export const api = {
   testConnection: (csrfToken: string, merchant: string) =>
     request<ConnectionTest>(`/api/connections/${encodeURIComponent(merchant)}/test`, {
       method: "POST",
+      headers: { "X-CSRF-Token": csrfToken },
+    }),
+
+  listener: () => request<Listener>("/api/listener"),
+
+  /** A listener login step: the phone number, the code Telegram sent, or the 2FA password. */
+  listenerStep: (
+    csrfToken: string,
+    step: "login" | "login/code" | "login/password",
+    body: { phone: string } | { code: string } | { password: string },
+  ) =>
+    request<Listener>(`/api/listener/${step}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      body: JSON.stringify(body),
+    }),
+
+  cancelListenerLogin: (csrfToken: string) =>
+    request<void>("/api/listener/login", {
+      method: "DELETE",
+      headers: { "X-CSRF-Token": csrfToken },
+    }),
+
+  disconnectListener: (csrfToken: string) =>
+    request<void>("/api/listener", {
+      method: "DELETE",
       headers: { "X-CSRF-Token": csrfToken },
     }),
 
