@@ -1,17 +1,17 @@
 # Affiliate Post Automation
 
-Turns deal posts that the operator finds on Telegram into posts carrying the operator's own affiliate links, reviewed by the operator, and published to the operator's own Telegram channels.
+Turns deal posts that the operator finds on Telegram, or that their listener connection picks up, into posts carrying the operator's own affiliate links, reviewed by the operator or published automatically, to the operator's own Telegram channels.
 
 ## Language
 
 ### Getting posts in
 
 **Operator**:
-A person who uses the system with their own affiliate accounts and destination channels: they forward posts and review drafts. There is one operator today; later there will be many, each seeing only their own data.
+A person who uses the system with their own affiliate accounts and destination channels: they forward posts, choose listened channels, and review drafts. There is one operator today; later there will be many, each seeing only their own data.
 _Avoid_: User, admin, customer, tenant
 
 **Forwarded post**:
-A Telegram post the operator forwards to the bot; the only way content enters the system.
+A Telegram post forwarded to the bot, by the operator or by their **Listener connection**; the only way content enters the system.
 _Avoid_: Ingested message, source post, scraped post
 
 **Album**:
@@ -23,8 +23,16 @@ The private Telegram chat between the operator and the bot. Posts are forwarded 
 _Avoid_: Notification chat, DM
 
 **Master channel**:
-Any third-party Telegram channel or group the operator finds deals in. The system never reads it directly.
-_Avoid_: Source channel (implies the system listens to it)
+Any third-party Telegram channel or group the operator finds deals in. The system reads it only when the operator has made it a **Listened channel**.
+_Avoid_: Source channel
+
+**Listener connection**:
+An operator's own Telegram account, connected in the portal, that the system uses to read **Listened channels** and forward their posts to the bot. It can expire, like a **Merchant connection**.
+_Avoid_: User session, Telethon session, userbot
+
+**Listened channel**:
+A **Master channel** the operator has switched listening on for. Posts in it with a link of an enabled **Merchant** are forwarded to the bot automatically. It has its own **Approval mode**.
+_Avoid_: Source, rule, subscription
 
 ### Links
 
@@ -61,12 +69,26 @@ _Avoid_: Session, cookies, credentials (those are how it is stored, not what it 
 ### Review and publishing
 
 **Draft**:
-A forwarded post after link conversion and formatting, waiting for the operator's decision. It exists only until it is published or rejected.
+A forwarded post after link conversion and formatting, waiting for the operator's decision or for automatic publishing. It exists only until it is published or rejected.
 _Avoid_: Post (ambiguous), pending item
+
+**Clean draft**:
+A **Draft** with no **Failed links**. Only clean drafts auto-publish.
+
+**Approval mode**:
+How a **Draft** gets published: *Manual* (the operator presses Publish now or Reject) or *Auto-publish when clean* (a **Clean draft** publishes without waiting; anything else falls back to Manual). Set on each **Listened channel**, and once in **Publishing settings** for posts the operator forwards by hand.
+_Avoid_: Approval rule, automation
+
+**Auto-publish limit**:
+The operator's cap on drafts auto-published per rolling hour (default 200). Over it, drafts fall back to Manual with a note.
+_Avoid_: Quota, rate limit (that is Telegram's)
 
 **Review summary**:
 The bot's message under a draft's preview in the operator chat. It carries the review buttons (Publish now, Reject) and is edited to show progress and then the result for each destination channel.
 _Avoid_: Status message, control message
+
+**Result line**:
+The single message a **Clean draft** that auto-published leaves in the operator chat instead of a preview and **Review summary**: what went out, from which **Listened channel**, to how many destination channels.
 
 **Destination channel**:
 A Telegram channel the operator owns, where the bot publishes.
@@ -76,9 +98,9 @@ _Avoid_: Target, output channel
 One attempt to publish one draft to one destination channel. A draft is never delivered twice to the same destination channel.
 
 **Publishing settings**:
-The single set of defaults that every draft starts from: destination channels, enabled merchants, link policies, text to strip, and footer.
+The single set of defaults that every draft starts from: destination channels, enabled merchants, link policies, text to strip, footer, the **Approval mode** for posts forwarded by hand, the catch-up window, and the **Auto-publish limit**.
 _Avoid_: Rule, automation rule, preset
 
 **Re-forward**:
-The operator forwarding a post that was already published. It is a deliberate repost and becomes a new draft; it is not treated as a duplicate.
+The operator forwarding a post that was already published. It is a deliberate repost and becomes a new draft; it is not treated as a duplicate. The same deal picked up again from another **Listened channel** is not checked for duplicates either (for now).
 _Avoid_: Duplicate
