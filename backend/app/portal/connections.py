@@ -58,6 +58,7 @@ async def read_connection(db: Db, session: CurrentSession, adapter: Adapter) -> 
 
 @router.put("/{merchant}", dependencies=[Depends(require_json)])
 async def save_connection(
+    request: Request,
     db: Db,
     vault: VaultDep,
     session: CsrfProtectedSession,
@@ -65,7 +66,9 @@ async def save_connection(
     pasted: Annotated[str, Depends(_pasted)],
 ) -> dict[str, Any]:
     try:
-        saved = await connections.save(db, vault, session.user_id, adapter, pasted)
+        saved = await connections.save(
+            db, vault, request.app.state.jobs, session.user_id, adapter, pasted
+        )
     except CredentialsRefused as refused:
         raise HTTPException(status_code=422, detail=refused.reason) from refused
     except VaultLocked as locked:

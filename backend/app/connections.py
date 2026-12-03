@@ -115,7 +115,12 @@ async def of_every_operator(
 
 
 async def save(
-    db: AsyncSession, vault: Vault, user_id: uuid.UUID, adapter: MerchantAdapter, pasted: str
+    db: AsyncSession,
+    vault: Vault,
+    jobs: Jobs,
+    user_id: uuid.UUID,
+    adapter: MerchantAdapter,
+    pasted: str,
 ) -> ConnectionView:
     """Connect (or reconnect) with what the operator pasted into the credential form; it
     replaces any earlier credentials. Raises CredentialsRefused, leaving them as they were."""
@@ -144,6 +149,7 @@ async def save(
     )
     await _forget_affiliate_links(db, user_id, adapter.id)
     await db.commit()
+    await _report_skipped(db, jobs, user_id, adapter.id)
     return _view(adapter.id, row)
 
 
@@ -180,7 +186,7 @@ async def verify(
     asked_at = datetime.now(UTC)
     try:
         affiliate_url = await adapter.generate(adapter.test_product, creds)
-        await record_verified(db, user_id, adapter.id, connected_at, asked_at=asked_at)
+        await record_verified(db, jobs, user_id, adapter.id, connected_at, asked_at=asked_at)
     except ConnectionExpired as expired:
         error = str(expired)
         await record_expired(db, jobs, user_id, adapter.id, connected_at, error)
@@ -194,6 +200,7 @@ async def verify(
 
 async def record_verified(
     db: AsyncSession,
+    jobs: Jobs,
     user_id: uuid.UUID,
     merchant: str,
     connected_at: datetime,
@@ -221,6 +228,64 @@ async def record_verified(
         expired_at=None,
         alerted_at=None,
     )
+    await _report_skipped(db, jobs, user_id, merchant)
+
+
+async def skip_if_expired(db: AsyncSession, user_id: uuid.UUID, merchants: set[str]) -> bool:
+    """A listened post whose merchant links are all of these merchants: skipped, and
+    counted on their connections, if every one of them is expired (its links would only
+    fail). Not committed: it commits with the caller's work."""
+    if not merchants:
+        return False
+    is_expired = (
+        (MerchantConnection.user_id == user_id)
+        & MerchantConnection.merchant.in_(merchants)
+        & (MerchantConnection.status == ConnectionState.EXPIRED.value)
+    )
+    expired = set(await db.scalars(select(MerchantConnection.merchant).where(is_expired)))
+    if expired != merchants:
+        return False
+    # Still expired as it is counted: a count landing after the reset would be told
+    # with the next expiry's.
+    await db.execute(
+        update(MerchantConnection)
+        .where(is_expired)
+        .values(skipped_while_expired=MerchantConnection.skipped_while_expired + 1)
+    )
+    return True
+
+
+async def _report_skipped(db: AsyncSession, jobs: Jobs, user_id: uuid.UUID, merchant: str) -> None:
+    """The connection works again: the listened posts skipped while it was expired are
+    told to the operator, once, and the count starts again from 0. The count is read
+    and reset in one statement (the CTE locks the row, the update returns what it held),
+    so two at once report it once. The note is queued before the reset commits: if it
+    can't be, the count stays for the next time."""
+    before = (
+        select(MerchantConnection.id, MerchantConnection.skipped_while_expired.label("skipped"))
+        .where(
+            MerchantConnection.user_id == user_id,
+            MerchantConnection.merchant == merchant,
+            _is_active(),
+            MerchantConnection.skipped_while_expired > 0,
+        )
+        .with_for_update()
+        .cte("before")
+    )
+    skipped = await db.scalar(
+        update(MerchantConnection)
+        .where(MerchantConnection.id == before.c.id)
+        .values(skipped_while_expired=0)
+        .returning(before.c.skipped)
+    )
+    if skipped:
+        try:
+            await jobs.defer_skipped_while_expired_note(user_id, merchant, skipped)
+        except Exception:
+            await db.rollback()
+            logger.exception("skipped-posts note not queued; the count is kept")
+            return
+    await db.commit()
 
 
 async def record_checked(

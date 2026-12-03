@@ -235,7 +235,12 @@ class _MerchantRun:
             self._verified = True
             async with self.converter.sessionmaker() as db:
                 await connections.record_verified(
-                    db, self.user_id, self.adapter.id, connected_at, asked_at=asked_at
+                    db,
+                    self.converter.jobs,
+                    self.user_id,
+                    self.adapter.id,
+                    connected_at,
+                    asked_at=asked_at,
                 )
 
     async def _open_credentials(self) -> None:

@@ -158,3 +158,31 @@ async def expiry_alert_job(context: procrastinate.JobContext, connection_id: str
                     logger.info("expiry alert sent")
             row.alerted_at = datetime.now(UTC)
             await db.commit()
+
+
+def skipped_text(name: str, skipped: int) -> str:
+    posts = "post" if skipped == 1 else "posts"
+    return (
+        f"Skipped {skipped} {name} {posts} from listened channels while your {name} "
+        "connection was expired."
+    )
+
+
+@tasks.task(name="skipped_while_expired_note", pass_context=True)
+async def skipped_while_expired_note_job(
+    context: procrastinate.JobContext, user_id: str, merchant: str, skipped: int
+) -> None:
+    """Tell the operator, in the operator chat, how many listened posts were skipped while
+    their merchant connection was expired (sprint 2 ticket 07)."""
+    dependencies = context.additional_context
+    sessionmaker: async_sessionmaker[AsyncSession] = dependencies["sessionmaker"]
+    telegram: TelegramClient = dependencies["telegram"]
+    async with sessionmaker() as db:
+        chat_id = await identity.telegram_user_id_of(db, uuid.UUID(user_id))
+    if chat_id is None:
+        return
+    with (
+        log_context(operator_id=user_id, merchant=merchant),
+        telegram_tasks.permanent_errors_ignored("skipped-posts note not sent"),
+    ):
+        await telegram.send_message(chat_id, skipped_text(merchant_name(merchant), skipped))

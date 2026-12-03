@@ -275,6 +275,9 @@ class MerchantConnection(Base):
     expired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # When the operator was alerted that they expired: one alert until new credentials.
     alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Listened posts skipped while expired (all their merchant links this merchant's):
+    # told to the operator, and reset, once the connection works again.
+    skipped_while_expired: Mapped[int] = mapped_column(Integer, server_default="0")
 
 
 class ConnectionExpiry(Base):

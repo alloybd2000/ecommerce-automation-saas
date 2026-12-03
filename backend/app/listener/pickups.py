@@ -25,6 +25,7 @@ from sqlalchemy import ColumnElement, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import connections
 from app.identity import resolve_operator, telegram_user_id_of
 from app.jobs import Jobs, tasks
 from app.links.merchants import MerchantAdapter
@@ -53,15 +54,16 @@ class ForwardingSettings:
     flood_wait_max_seconds: float
 
 
-def _has_merchant_link(post: ChannelPost, adapters: Sequence[MerchantAdapter]) -> bool:
-    return any(adapter.matches(url) for url in post.urls for adapter in adapters)
+def _merchants_of(post: ChannelPost, adapters: Sequence[MerchantAdapter]) -> set[str]:
+    """The enabled merchants the post has links of."""
+    return {adapter.id for adapter in adapters for url in post.urls if adapter.matches(url)}
 
 
 def worth_forwarding(post: ChannelPost, forwarding: ForwardingSettings) -> bool:
     """A post with a link of an enabled merchant, and not the bot's own."""
     if forwarding.bot_id in (post.sender_id, post.via_bot_id):
         return False
-    return _has_merchant_link(post, forwarding.adapters)
+    return bool(_merchants_of(post, forwarding.adapters))
 
 
 async def may_use_bot(db: AsyncSession, user_id: uuid.UUID) -> int | None:
@@ -211,6 +213,12 @@ async def _pick_up(
     )
     if pickup_id is None:
         logger.info("post already picked up")
+        return None
+    # Its pickup stays, so a post heard again (live and in catch-up) is counted once.
+    merchants = _merchants_of(post, forwarding.adapters)
+    if await connections.skip_if_expired(db, user_id, merchants):
+        logger.info("post skipped: its merchants' connections are expired")
+        return None
     return pickup_id
 
 

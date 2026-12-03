@@ -162,6 +162,13 @@ class Jobs:
                 "listener_expiry_alert", queueing_lock=f"listener_expiry_alert:{user_id}"
             ).defer_async(user_id=str(user_id))
 
+    async def defer_skipped_while_expired_note(
+        self, user_id: uuid.UUID, merchant: str, skipped: int
+    ) -> None:
+        await self._app.configure_task("skipped_while_expired_note").defer_async(
+            user_id=str(user_id), merchant=merchant, skipped=skipped
+        )
+
     async def defer_catch_up_note(
         self, user_id: uuid.UUID, *, skipped: int, offline_seconds: int, window_minutes: int
     ) -> None:
