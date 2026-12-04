@@ -37,12 +37,14 @@ class ChatKind(StrEnum):
 @dataclass(frozen=True)
 class Dialog:
     """A chat the account is in. `chat_id` is in the Bot API's form (-100… for channels
-    and supergroups), so it compares with destination channels' chat IDs."""
+    and supergroups), so it compares with destination channels' chat IDs. `is_owner`: the
+    account created the chat (being an admin there isn't owning it)."""
 
     chat_id: int
     title: str
     username: str | None
     kind: ChatKind
+    is_owner: bool = False
 
 
 @dataclass(frozen=True)

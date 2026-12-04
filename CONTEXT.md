@@ -31,7 +31,7 @@ An operator's own Telegram account, connected in the portal, that the system use
 _Avoid_: User session, Telethon session, userbot
 
 **Listened channel**:
-A **Master channel** the operator has switched listening on for. Posts in it with a link of an enabled **Merchant** are forwarded to the bot automatically. It has its own **Approval mode**.
+A **Master channel** the operator has switched listening on for. Posts in it with a link of an enabled **Merchant** are forwarded to the bot automatically. It has its own **Approval mode**. The portal marks each chat the **Listener connection** is in as *Owner* (its account created the chat) or *Guest* (any other member, admins included).
 _Avoid_: Source, rule, subscription
 
 ### Links

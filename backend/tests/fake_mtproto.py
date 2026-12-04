@@ -139,9 +139,10 @@ class FakeMtproto:
         *,
         username: str | None = None,
         kind: ChatKind = ChatKind.CHANNEL,
+        owner: bool = False,
     ) -> None:
-        """The account joins a chat (in the Telegram app)."""
-        self.accounts[phone].dialogs.append(Dialog(chat_id, title, username, kind))
+        """The account joins a chat (in the Telegram app); `owner`: it created the chat."""
+        self.accounts[phone].dialogs.append(Dialog(chat_id, title, username, kind, owner))
 
     def leave(self, phone: str, chat_id: int) -> None:
         dialogs = self.accounts[phone].dialogs
@@ -150,7 +151,7 @@ class FakeMtproto:
     def rename(self, phone: str, chat_id: int, title: str, username: str | None = None) -> None:
         dialogs = self.accounts[phone].dialogs
         dialogs[:] = [
-            Dialog(d.chat_id, title, username, d.kind) if d.chat_id == chat_id else d
+            Dialog(d.chat_id, title, username, d.kind, d.is_owner) if d.chat_id == chat_id else d
             for d in dialogs
         ]
 

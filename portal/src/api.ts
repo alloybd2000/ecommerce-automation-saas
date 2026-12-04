@@ -74,6 +74,9 @@ export type ListenedChannel = {
   username: string | null;
   kind: "channel" | "group";
   joined: boolean;
+  /** owner: the account created the chat; guest: any other member, admins included.
+   * null when not joined: Telegram doesn't say. */
+  role: "owner" | "guest" | null;
   listening: boolean;
   approval_mode: ApprovalMode;
 };

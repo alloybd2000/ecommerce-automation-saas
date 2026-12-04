@@ -121,6 +121,16 @@ export function ListenedChannels({
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="truncate text-sm font-medium text-fg">{channel.title}</p>
+                  {channel.role === "owner" && (
+                    <Badge tone="brand" title="You created this channel">
+                      Owner
+                    </Badge>
+                  )}
+                  {channel.role === "guest" && (
+                    <Badge tone="gold" title="You're a member or admin, not the creator">
+                      Guest
+                    </Badge>
+                  )}
                   {channel.kind === "group" && <Badge tone="neutral">Group</Badge>}
                   {!channel.joined && <Badge tone="warning">Not joined</Badge>}
                 </div>

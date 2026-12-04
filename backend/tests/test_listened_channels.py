@@ -68,11 +68,29 @@ async def test_lists_the_channels_and_groups_the_account_joined_all_off(
         "username": "dealsbd",
         "kind": "channel",
         "joined": True,
+        "role": "guest",
         "listening": False,
         "approval_mode": "manual",
     }
     assert channels[DEAL_HUNTERS_GROUP]["kind"] == "group"
     assert not any(c["listening"] for c in channels.values())
+
+
+async def test_a_chat_the_account_created_is_marked_owner_any_other_guest(
+    log_in: LogIn, fake_mtproto: FakeMtproto
+) -> None:
+    operator = await connected(log_in, fake_mtproto)
+    master_channels(fake_mtproto)
+    fake_mtproto.join(PHONE, MY_CHANNEL, "My Deals", owner=True)
+    fake_mtproto.join(PHONE, -1001888888888, "My Group", kind=ChatKind.GROUP, owner=True)
+
+    channels = by_id(await listed(operator))
+
+    # Owner means creator only: being an admin, or a subscriber, is being a guest.
+    assert channels[MY_CHANNEL]["role"] == "owner"
+    assert channels[-1001888888888]["role"] == "owner"
+    assert channels[DEALS_BD]["role"] == "guest"
+    assert channels[DEAL_HUNTERS_GROUP]["role"] == "guest"
 
 
 async def test_switching_listening_on_and_off_is_kept(
@@ -180,6 +198,8 @@ async def test_a_channel_the_account_left_is_listed_as_not_joined(
     switched_off = await operator.set_listened_channel(DEALS_BD, listening=False)
 
     assert channel["joined"] is False
+    # Telegram doesn't say what the account was in a chat it left.
+    assert channel["role"] is None
     assert channel["title"] == "Deals BD"
     # Not listened to any more: rejoining takes switching it on again.
     assert channel["listening"] is False

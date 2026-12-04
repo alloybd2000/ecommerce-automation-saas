@@ -227,7 +227,11 @@ def _dialog(dialog: Any) -> Dialog:
         kind = ChatKind.PRIVATE
     # Telethon's dialog ID is the "marked" peer ID: the Bot API's chat ID.
     return Dialog(
-        dialog.id, dialog.name or str(dialog.id), getattr(dialog.entity, "username", None), kind
+        dialog.id,
+        dialog.name or str(dialog.id),
+        getattr(dialog.entity, "username", None),
+        kind,
+        is_owner=bool(getattr(dialog.entity, "creator", False)),
     )
 
 

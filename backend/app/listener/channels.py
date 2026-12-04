@@ -9,6 +9,7 @@ auto-publish can't feed on its own posts.
 
 import uuid
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
@@ -40,6 +41,11 @@ class IsDestination(Exception):
     )
 
 
+class ChatRole(StrEnum):
+    OWNER = "owner"
+    GUEST = "guest"
+
+
 @dataclass(frozen=True)
 class ListenedChannelView:
     chat_id: int
@@ -48,6 +54,9 @@ class ListenedChannelView:
     kind: ChatKind
     # Whether the listener account is in the chat now.
     joined: bool
+    # OWNER: the account created the chat; GUEST: any other member, admins included.
+    # None when it isn't in the chat: Telegram doesn't say what it was.
+    role: ChatRole | None
     listening: bool
     approval_mode: ApprovalMode
 
@@ -99,6 +108,12 @@ def _refresh_from(row: ListenedChannel, dialog: Dialog) -> None:
         setattr(row, name, value)
 
 
+def _role(dialog: Dialog | None) -> ChatRole | None:
+    if dialog is None:
+        return None
+    return ChatRole.OWNER if dialog.is_owner else ChatRole.GUEST
+
+
 def _view(chat_id: int, dialog: Dialog | None, row: ListenedChannel | None) -> ListenedChannelView:
     if dialog is not None:
         title, username, kind = dialog.title[:255], dialog.username, dialog.kind
@@ -111,6 +126,7 @@ def _view(chat_id: int, dialog: Dialog | None, row: ListenedChannel | None) -> L
         username,
         kind,
         joined=dialog is not None,
+        role=_role(dialog),
         listening=row.listening if row is not None else False,
         approval_mode=ApprovalMode(row.approval_mode) if row is not None else ApprovalMode.MANUAL,
     )

@@ -261,7 +261,7 @@ export function CardHeader({
   );
 }
 
-export type Tone = "success" | "warning" | "danger" | "neutral";
+export type Tone = "success" | "warning" | "danger" | "neutral" | "brand" | "gold";
 
 const BADGE_TONES: Record<Tone, { badge: string; dot: string }> = {
   success: {
@@ -277,12 +277,22 @@ const BADGE_TONES: Record<Tone, { badge: string; dot: string }> = {
     dot: "bg-red-500",
   },
   neutral: { badge: "bg-surface-muted text-fg-muted ring-line-strong", dot: "bg-fg-muted" },
+  brand: {
+    badge: "bg-brand-50 text-brand-700 ring-brand-600/20 dark:bg-brand-500/10 dark:text-brand-300 dark:ring-brand-500/25",
+    dot: "bg-brand-500",
+  },
+  // A muted yellow, not the amber of `warning`: nothing needs attention.
+  gold: {
+    badge: "bg-yellow-50 text-yellow-800 ring-yellow-200 dark:bg-yellow-500/10 dark:text-yellow-200 dark:ring-yellow-500/25",
+    dot: "bg-yellow-500",
+  },
 };
 
-/** A status pill, e.g. "Active" or "Bot not admin". */
-export function Badge({ tone, children }: { tone: Tone; children: ReactNode }) {
+/** A status pill, e.g. "Active" or "Bot not admin". `title`: a hover explanation. */
+export function Badge({ tone, title, children }: { tone: Tone; title?: string; children: ReactNode }) {
   return (
     <span
+      title={title}
       className={cx(
         "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset",
         BADGE_TONES[tone].badge,

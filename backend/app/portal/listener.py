@@ -185,6 +185,7 @@ def _channel_json(view: ListenedChannelView) -> dict[str, Any]:
         "username": view.username,
         "kind": view.kind.value,
         "joined": view.joined,
+        "role": view.role.value if view.role is not None else None,
         "listening": view.listening,
         "approval_mode": view.approval_mode.value,
     }
