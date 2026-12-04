@@ -8,6 +8,7 @@ Mermaid diagrams generated from the code. GitHub renders them inline.
 | --- | --- | --- |
 | C4 system context | [c4-context.md](c4-context.md) | The operator, the system owner, and the outside systems: Telegram, Daraz, link targets, the cron |
 | C4 containers | [c4-container.md](c4-container.md) | Portal, backend process and database, with protocols, and what runs inside the backend process |
+| Module dependency graph | [dependency-graph.md](dependency-graph.md) | Backend imports by layer, the two import cycles, the portal's files, and a table of every backend module's imports |
 
 ## Data
 
