@@ -1,0 +1,144 @@
+# A production-like stack, to try a build before deploying it (see README.md →
+# "Production-like stack"). It runs what Render runs, not the dev setup:
+#   - the backend's `prod` image: the code copied in, no reload, migrations then uvicorn;
+#   - the portal built by Vite and served as static files, /api rewritten to the backend
+#     (as the Render static site does);
+#   - its own Postgres (volume `affiliate-prod_pgdata`), so dev data isn't touched;
+#   - a `tick` service calling POST /tick on a timer, standing in for cron-job.org.
+#
+#   docker compose -f compose.prod.yml up -d --build --wait
+#   docker compose -f compose.prod.yml --profile tunnel up -d --build   … + ngrok and the bot's webhook
+#   docker compose -f compose.prod.yml down        (add -v to wipe its database)
+#
+# Stop the dev stack first when using the tunnel: the bot has one webhook, and a listener
+# account's session must not be connected from two places at once.
+name: affiliate-prod
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    ports:
+      - "54330:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d app"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  backend:
+    build:
+      context: .
+      target: prod
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://app:app@postgres:5432/app
+      PORT: "8000"
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8001:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  portal:
+    build:
+      context: ../portal
+      target: static
+    environment:
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "8080:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Stands in for cron-job.org: POST /tick with the shared secret, every
+  # TICK_INTERVAL_SECONDS (6 hours on the real cron; 5 minutes here, to see it work).
+  tick:
+    image: curlimages/curl:8.11.1
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TICK_INTERVAL_SECONDS: ${TICK_INTERVAL_SECONDS:-300}
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        if [ -z "$$TICK_SECRET" ]; then
+          echo "TICK_SECRET is not set in .env: /tick refuses every call, so no ticks." >&2
+          exit 0
+        fi
+        while true; do
+          curl -s -o /dev/null -w "tick: %{http_code}\n" -X POST -H "X-Tick-Secret: $$TICK_SECRET" http://backend:8000/tick
+          sleep "$$TICK_INTERVAL_SECONDS"
+        done
+    depends_on:
+      backend:
+        condition: service_healthy
+    # Not after a clean exit (no TICK_SECRET).
+    restart: on-failure
+
+  ngrok:
+    image: ngrok/ngrok:3.39.13-alpine
+    profiles: ["tunnel"]
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        if [ -z "$$NGROK_AUTHTOKEN" ]; then
+          echo "NGROK_AUTHTOKEN is not set. Add it to backend/.env." >&2
+          exit 1
+        fi
+        exec ngrok http portal:8080 --log stdout --config /var/lib/ngrok/ngrok.yml
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    ports:
+      - "4040:4040"
+    depends_on:
+      portal:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4040/api/tunnels | grep -q '\"public_url\": *\"https://'"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # One-shot: points the bot's webhook at the tunnel, then exits.
+  telegram-webhook:
+    build:
+      context: .
+      target: prod
+    profiles: ["tunnel"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://app:app@postgres:5432/app
+    command: ["python", "-m", "app.cli", "set-webhook", "--ngrok-api", "http://ngrok:4040"]
+    depends_on:
+      ngrok:
+        condition: service_healthy
+    restart: "no"
+
+volumes:
+  pgdata:
