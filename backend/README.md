@@ -1,7 +1,8 @@
 # Backend
 
-One FastAPI process holds the Telegram webhook, `/health`, and the Postgres-backed job
-worker (Procrastinate). See `docs/adr/` for why.
+One FastAPI process holds the portal API, the Telegram webhook, `/health`, `/tick`, the
+Postgres-backed job worker (Procrastinate) and the listener (one Telethon client per
+operator's listener connection). See `docs/adr/` for why.
 
 ## Quick start
 
@@ -50,6 +51,7 @@ with hot reload). Tests, mypy, ruff and the CLI run in the backend container.
 
 ```sh
 cp .env.example .env        # fill in TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_USERNAME; set TELEGRAM_WEBHOOK_SECRET
+                            # for listening, also TELEGRAM_API_ID and TELEGRAM_API_HASH (my.telegram.org)
 docker compose up -d --wait # Postgres, backend on :8000 (migrations run on start), portal on :5173
 docker compose logs -f backend
 ```
@@ -129,9 +131,13 @@ Run the tunnel on the host instead (`ngrok http 8000`) and the CLI as `.venv/bin
 
 ## How the tests work
 
-Tests drive the HTTP edges (the Telegram webhook, `/health`) with crafted updates, fake the
-Telegram Bot API at the outbound HTTP layer (`tests/fake_telegram.py`), run against a real
-Postgres, and run the job worker until the queue is empty before asserting.
+Tests drive the HTTP edges (the Telegram webhook, the portal API, `/tick`, `/health`) with
+crafted requests and run against a real Postgres. What the backend calls is faked at the
+outbound HTTP layer: the Telegram Bot API (`tests/fake_telegram.py`), Daraz
+(`tests/fake_daraz.py`) and link targets (`tests/fake_web.py`). Operators' Telegram
+accounts are a fake MTProto client passed to `create_app` (`tests/fake_mtproto.py`), so no
+test opens a real Telegram connection. Tests run the job worker until the queue is empty
+before asserting.
 
 ## Operations
 
@@ -142,7 +148,8 @@ python -m app.cli set-webhook --url https://<service>.onrender.com/telegram/webh
 python -m app.cli check-listen-notify                                # LISTEN/NOTIFY or polling?
 ```
 
-## Deploying (Render free + Supabase)
+## Deploying (Render + Supabase)
 
 See [`docs/deployment-render.md`](../docs/deployment-render.md): Supabase, the backend
-Blueprint, the portal static site, the webhook, the cron and a live check.
+Blueprint, the portal static site, the webhook, the cron and a live check. Listening needs
+a Render plan that never sleeps; the guide says what changes.

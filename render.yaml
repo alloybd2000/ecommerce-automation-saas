@@ -6,7 +6,8 @@ services:
     plan: free
     rootDir: backend
     buildCommand: pip install .
-    # Migrations run before the server starts; the job worker runs inside the web process.
+    # Migrations run before the server starts; the job worker and the listener run inside
+    # the web process.
     startCommand: alembic upgrade head && uvicorn app.asgi:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     envVars:
@@ -22,6 +23,13 @@ services:
       - key: CREDENTIALS_MASTER_KEY
         # 32 random bytes, base64 (see backend/.env.example). Not generateValue: Render's
         # generated values are not base64 keys of the right length.
+        sync: false
+      # The system's Telegram application, for listener connections (ADR-0005), from
+      # https://my.telegram.org → API development tools. Unset, the portal can't connect
+      # a listener account.
+      - key: TELEGRAM_API_ID
+        sync: false
+      - key: TELEGRAM_API_HASH
         sync: false
       - key: JOBS_LISTEN_NOTIFY
         value: "true"

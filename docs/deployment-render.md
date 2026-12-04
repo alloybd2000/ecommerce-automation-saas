@@ -9,10 +9,10 @@ Tick that ticket's boxes as you go.
 
 | Part | Where | Notes |
 |---|---|---|
-| Backend: portal API, Telegram webhook, `/tick`, job worker | Render web service `affiliate-backend` (free) | Defined in [`render.yaml`](../render.yaml). Sleeps after about 15 minutes without traffic. |
+| Backend: portal API, Telegram webhook, `/tick`, job worker, listener | Render web service `affiliate-backend` (free) | Defined in [`render.yaml`](../render.yaml). Sleeps after about 15 minutes without traffic, which stops the listener: see "Listening needs a plan that never sleeps" below. |
 | Portal | Render static site | Built with Vite. Its `/api/*` is rewritten to the backend, so the portal and the API share one origin and the session cookie is first-party. |
 | Database (data, job queue, link cache) | Supabase Postgres (free) | Use the **session pooler** URL. |
-| Timed work: Daraz session checks, resuming interrupted sends | cron-job.org calls `POST /tick` every 6 hours | Authenticated with the `X-Tick-Secret` header. |
+| Timed work: Daraz session checks, resuming interrupted sends, expiry alerts not sent yet, pruning old listener pickups and auto-publish counts | cron-job.org calls `POST /tick` every 6 hours | Authenticated with the `X-Tick-Secret` header. |
 
 Telegram sends updates straight to the backend's URL (`/telegram/webhook`). The Telegram
 login only works on the **portal's** domain, the one registered with @BotFather.
@@ -21,6 +21,18 @@ The examples below use these names. Replace them with the real ones Render gives
 
 - `<backend>`: the backend's URL, e.g. `https://affiliate-backend.onrender.com`
 - `<portal>`: the portal's URL, e.g. `https://affiliate-portal.onrender.com`
+
+### Listening needs a plan that never sleeps
+
+Everything in this guide works on the free plan except listening (sprint 2). The listener
+holds a Telegram connection open inside the backend, and a sleeping service drops it:
+posts in listened channels are then only picked up when something wakes the backend, and
+only if they are younger than the catch-up window (30 minutes by default). To listen
+reliably, put the web service on a paid plan
+([ADR-0002](adr/0002-render-free-tier-hosting.md), Phase 2 note). That switch, and
+removing the sleep notes from this guide, is sprint 2 ticket 01
+(`.scratch/sprint-2/issues/01-always-on-hosting.md`); `render.yaml` still says
+`plan: free` until it is done.
 
 ## Before you start
 
@@ -64,7 +76,8 @@ starts.
 Generate these on your machine and keep them in a password manager:
 
 ```sh
-# CREDENTIALS_MASTER_KEY: encrypts the operators' Daraz cookies. 32 random bytes, base64.
+# CREDENTIALS_MASTER_KEY: encrypts the operators' Daraz cookies and listener sessions.
+# 32 random bytes, base64.
 python3 -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())"
 
 # TICK_SECRET: the cron sends it to /tick.
@@ -85,6 +98,7 @@ Render generates `TELEGRAM_WEBHOOK_SECRET` itself (step 3). Use a new
    | `DATABASE_URL` | The session pooler URL from step 1 |
    | `TELEGRAM_BOT_TOKEN` | The bot's token |
    | `CREDENTIALS_MASTER_KEY` | From step 2 |
+   | `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | The system's Telegram application, from <https://my.telegram.org> → **API development tools**, created under your own account. Needed only for listening: left empty, everything else works and the portal's Listener card answers that the server can't connect Telegram accounts yet. |
 
    `TELEGRAM_WEBHOOK_SECRET` is generated. `PYTHON_VERSION`, `JOBS_LISTEN_NOTIFY` and
    `LOG_LEVEL` are set by the Blueprint.
@@ -220,7 +234,7 @@ These come from ticket 12:
 |---|---|
 | `TELEGRAM_WEBHOOK_SECRET` | Run step 6 again with the new value. |
 | `TICK_SECRET` | Update the cron header. |
-| `CREDENTIALS_MASTER_KEY` | Saved Daraz cookies become unreadable, so every operator pastes theirs again. Only change it if it leaked. |
+| `CREDENTIALS_MASTER_KEY` | Saved Daraz cookies and listener sessions become unreadable, so every operator pastes their cookies again and reconnects their listener account. Only change it if it leaked. |
 | `TELEGRAM_BOT_TOKEN` (revoked in @BotFather) | Update it on Render, then run step 6 again. The bot's ID stays the same. |
 
 ## Troubleshooting
@@ -232,5 +246,7 @@ These come from ticket 12:
 | Login works, but a reload logs you out, or every action fails with "Something went wrong" | The `/api/*` rewrite is missing or set to Redirect, or the session cookie isn't passed through. Check `<portal>/api/me` in the browser's network tab: after login it should return 200, not 401. |
 | The bot gets no updates | Check the webhook with `curl https://api.telegram.org/bot<token>/getWebhookInfo`. Its `url` must be `<backend>/telegram/webhook`. If `last_error_message` mentions 401 or 403, the secret doesn't match (step 6). |
 | Daraz expiry is never detected | The cron isn't running, or `TICK_SECRET` doesn't match (step 8). |
+| The portal's Listener card says the server can't connect Telegram accounts yet | `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` aren't set (step 3). |
+| Posts in listened channels arrive late or not at all | The backend slept and the listener lost its connection. See "Listening needs a plan that never sleeps". |
 | The first preview of the day is slow | Normal on the free plan: the backend was asleep. Telegram retries, so the post isn't lost. |
 | Supabase says the project is paused | Free projects pause after a long period without activity. Resume it in the Supabase dashboard. |

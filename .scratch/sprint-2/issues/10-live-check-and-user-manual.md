@@ -6,7 +6,7 @@
 
 **Status:** ready-for-human
 
-- [ ] `docs/user-manual.md`: connecting a listener account (and why a spare account is better), choosing listened channels, approval modes, the auto-publish limit, the catch-up window, what the result line and the skip lines mean.
+- [x] `docs/user-manual.md`: connecting a listener account (and why a spare account is better), choosing listened channels, approval modes, the auto-publish limit, the catch-up window, what the result line and the skip lines mean.
 - [ ] Live, on Render: connect a Telegram account; switch on two master channels (one Manual, one Auto) and leave a third off.
 - [ ] A real Daraz deal in the Manual channel → a review draft naming the channel, and the listener's forward gone from the chat. In the Auto channel → a result line, and the post in every destination channel with affiliate links. In the third channel → nothing.
 - [ ] Redeploy while a deal is posted → it is picked up after the restart.

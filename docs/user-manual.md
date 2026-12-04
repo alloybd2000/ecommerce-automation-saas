@@ -1,9 +1,10 @@
 # User manual: onboarding the Telegram bot
 
-This manual covers what works so far in sprint 1. It has two parts:
+This manual covers what works so far, through sprint 2. It has two parts:
 
 - **Part A, for the system owner:** create the bot and connect it to the system.
-- **Part B, for the operator:** log in to the portal and forward posts to the bot.
+- **Part B, for the operator:** log in to the portal, forward posts to the bot, and have
+  the system listen to channels for you.
 
 When one person does both, follow Part A and then Part B.
 
@@ -18,6 +19,9 @@ When one person does both, follow Part A and then Part B.
 | Publish a draft to your destination channels with Publish / Reject buttons | Works |
 | Get one alert in the operator chat when your Daraz connection expires | Works in tests; the live 6-hourly check waits for ticket 02 to capture a real Daraz request for it |
 | Forward albums (several photos in one post) and posts with buttons | Works |
+| Connect a Telegram account as your **listener** and choose **listened channels**, so deal posts reach the bot without you forwarding them | Works in tests; the live check on always-on hosting is sprint 2 ticket 10 |
+| Choose an **approval mode** per listened channel and for your own forwards: review each draft, or auto-publish clean ones | Works |
+| Cap auto-publishing with an hourly **auto-publish limit**, and catch up on posts missed during a restart | Works |
 
 A preview shows the post exactly as it will be published, with your affiliate links in it.
 
@@ -49,7 +53,8 @@ Copy `backend/.env.example` to `backend/.env` and set:
 | `TELEGRAM_WEBHOOK_SECRET` | Any long random string: `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `NGROK_AUTHTOKEN` | From the ngrok dashboard → **Your Authtoken** |
 | `TICK_SECRET` | Any long random string, made the same way as the webhook secret. The 6-hourly check (A6) sends it. |
-| `CREDENTIALS_MASTER_KEY` | Encrypts operators' Daraz cookies: `python3 -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())"`. Changing it later means operators paste their cookies again. |
+| `CREDENTIALS_MASTER_KEY` | Encrypts operators' Daraz cookies and listener accounts: `python3 -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())"`. Changing it later means operators paste their cookies again and reconnect their listener account. |
+| `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Only for listening (B5). Create a Telegram application at <https://my.telegram.org> → **API development tools**, under your own account, and copy its ID and hash. One application serves every operator. Without them, operators can't connect a listener account. |
 
 ### A3. Start the system
 
@@ -146,6 +151,9 @@ ignores your messages.
    same place, exactly as it would be published. Under it comes the **review summary**
    (B4).
 
+If you set **Posts you forward by hand** to *Auto-publish when clean* (B7), a clean draft
+skips the preview: it is published at once and you get one result line instead.
+
 What the bot does with other messages:
 
 | You send | The bot |
@@ -199,7 +207,114 @@ Each product's affiliate link is kept for 7 days and reused, so forwarding the s
 product again doesn't ask Daraz again. Calls to Daraz are spaced 1–2 seconds apart, so a
 post with many new products takes a few seconds longer.
 
-### B5. If the bot doesn't reply
+### B5. Connect a listener account
+
+Listening lets the system pick up deal posts for you. You connect a Telegram account, the
+**listener**, and the system reads the channels that account is in and forwards their deal
+posts to the bot, as if you had forwarded them yourself.
+
+**Use a spare Telegram account if you can.** The system acts as this account around the
+clock, and Telegram may limit or ban accounts that behave like bots. A spare number keeps
+your personal account safe. The spare account must be a member of the channels you want
+to listen to. Your own account works too; the system then tells its own forwards from
+the ones you make by hand.
+
+1. In the portal, find the **Listener** card and enter the account's phone number in
+   international format, such as `+8801XXXXXXXXX`.
+2. Telegram sends that account a login code. Enter it in the portal.
+3. If the account has two-step verification, enter its password.
+4. The status becomes **Active**, and the card shows the account, when it was connected
+   and when it last received a post.
+
+Finish the three steps within 10 minutes, or start again from the phone number. One
+Telegram account can be the listener of one operator only, and it can't be another
+operator's own login account.
+
+The account's login is stored encrypted and is never shown again. **Disconnect & wipe**
+logs the account out of Telegram and deletes it from the system; the portal asks once
+more before it does.
+
+Nothing is forwarded until you switch listening on for a channel (B6).
+
+**When the listener stops working.** If Telegram ends the account's login (you removed
+it under Telegram's **Devices**, or Telegram limited or banned the account), the status
+turns **Expired** and the bot sends you **one alert** in the operator chat: "Your listener
+connection (…) stopped working: … Reconnect it in the portal → Listener." Log in again
+in the Listener card (steps 1–3) and listening resumes. A dropped network connection is
+not an expiry: the listener reconnects on its own.
+
+### B6. Choose listened channels
+
+Once the listener is connected, the Listener card lists **the channels and groups that
+account is in**. Private chats and your own destination channels are never listed.
+Joined a new channel in Telegram? Click **Refresh**.
+
+Each row shows:
+
+| On the row | Meaning |
+| --- | --- |
+| **Owner** / **Guest** | Whether the listener account created the chat, or is a member or admin of it. |
+| **Group** | The chat is a group, not a channel. Groups can be listened to as well. |
+| **Not joined** | The account has left this chat. It can't be listened to until the account joins again. |
+| The switch | Listening on or off for this chat. |
+| The dropdown | The chat's **approval mode** (B7). A chat starts at *Manual*. |
+
+When listening is on for a chat:
+
+- Only posts with a Daraz link are forwarded to the bot. Everything else is left alone,
+  and so are the bot's own posts.
+- Listening starts with the next post. Older posts are not picked up.
+- Each picked-up post becomes a draft, as in B2. Its review summary starts with
+  **From \<channel\>**, so you can tell it from a post you forwarded yourself.
+- The listener forwards the post into its own chat with the bot and removes that copy
+  once the bot has it. Previews and alerts always come to *your* chat with the bot.
+- An album is picked up as one draft.
+
+Two limits come from Telegram: a channel with "Restrict saving content" on can't be
+forwarded, so listening to it picks nothing up; and a destination channel can't be a
+listened channel (registering one as a destination switches its listening off), so the
+system never republishes its own posts.
+
+### B7. Approval modes and publishing settings
+
+An **approval mode** decides what happens to a draft once its links are converted:
+
+| Mode | What happens |
+| --- | --- |
+| **Manual** | You get the preview and the review summary, and decide with the buttons (B4). |
+| **Auto-publish when clean** | A **clean draft** is published to all your destination channels at once, with no preview. Anything else waits for your review, as in Manual. |
+
+A draft is **clean** when none of its Daraz links failed and its text fits Telegram's
+limit (1,024 characters for a post with a photo or video, 4,096 without). An auto draft
+also waits for review when you have no destination channel yet.
+
+There are two places to set a mode, and they cover different posts:
+
+- **Each listened channel** has its own mode, in its row of the Listener card. It covers
+  posts picked up from that channel.
+- **Posts you forward by hand**, in the **Publishing settings** card, covers only your
+  own forwards. It is not a default for listened channels: a newly listed channel starts
+  at *Manual* whatever this is set to.
+
+The **Publishing settings** card also has:
+
+| Setting | Meaning |
+| --- | --- |
+| **Catch-up window (minutes)** | After a restart, the listener picks up the posts it missed in each listened channel, but only those at most this old. 1–1440, 30 to start with. |
+| **Auto-publish limit (per hour)** | At most this many drafts auto-publish in any hour. Over it, drafts wait for your review, with a note saying so. 1–10000, 200 to start with; leave it empty for no limit. |
+
+**What the bot's lines mean.** With listening and auto-publish on, the bot sends a few
+short lines that are not previews:
+
+| The bot says | Meaning |
+| --- | --- |
+| `✅ Auto-published <first line of the post> from <channel> → 4/4 channels` | A clean draft was auto-published to every destination channel. "from your forward" means you forwarded it yourself. |
+| A preview, then a result with `✓`, `✗` or `?` per channel | An auto-published draft did not reach every channel. `?` means the post may have gone out; check the channel. |
+| A review summary starting `Auto-publish limit reached (200/h)` | The hourly limit was reached, so this draft waits for your review. |
+| `Listener was offline about 2 h; skipped 3 posts older than 30 min.` | After a restart, some missed deal posts were older than the catch-up window and were not picked up. |
+| `Skipped 3 Daraz posts from listened channels while your Daraz connection was expired.` | While Daraz was expired (B3), listened Daraz posts were skipped instead of becoming drafts with failed links. You get this once Daraz works again. |
+
+### B8. If the bot doesn't reply
 
 | Symptom | Likely cause and fix |
 | --- | --- |
@@ -210,6 +325,10 @@ post with many new products takes a few seconds longer.
 | The Telegram login popup says "Bot domain invalid" | The login domain isn't registered, or doesn't match the address you opened. The system owner does A4. |
 | The portal says "The Telegram login couldn't be verified" | Try again. Each login can only be used once and must be completed within an hour. |
 | Every Daraz link fails with "connection expired" | Your Daraz connection expired. Paste fresh cookies (B3), then press **Retry**. |
+| The Listener card says the server can't connect Telegram accounts yet | The system owner hasn't set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` (A2). |
+| The Listener card says the account belongs to another operator | That Telegram account is already someone's listener or their own login. Connect a different one. |
+| A listened channel's posts don't arrive | Check that the switch is on, that the post has a Daraz link, and that the Listener status is **Active** with a recent **Last post received**. A channel with "Restrict saving content" can't be listened to. |
+| A listened channel set to Auto still asks for review | The draft wasn't clean (a failed link or text too long), you have no destination channel, or the auto-publish limit was reached (B7). |
 
 ---
 
@@ -241,7 +360,8 @@ job's URL (A6).
 
 **Checking on the system:** open `<public address>/health`. It shows whether the database
 is reachable and each operator's Daraz connection status (`active`, `expired` or
-`not_connected`), with when it was last checked and found expired.
+`not_connected`), with when it was last checked and found expired. It also lists each
+operator's listener status, with when it last received a post and when it expired.
 
 **Stopping the system:** `docker compose --profile tunnel down`. The database is kept.
 Adding `-v` wipes it, after which every operator must be allowlisted again (A5) and log
