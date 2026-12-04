@@ -22,6 +22,7 @@ from app.listener.mtproto import (
     ChatKind,
     CodeSent,
     Dialog,
+    ForwardOrigin,
     LoginRefused,
     MtprotoUnavailable,
     PasswordNeeded,
@@ -52,6 +53,9 @@ class FakePost:
     date: int = 1764300000
     sender_id: int | None = None
     via_bot_id: int | None = None
+    # A post that is itself a forward: its origin as the Bot API gives it (Telegram keeps
+    # the first origin when it is forwarded again).
+    forward_origin: dict[str, Any] | None = None
 
     def urls(self) -> list[str]:
         text = (self.text or "").encode("utf-16-le")
@@ -282,9 +286,12 @@ class FakeMtproto:
         user_id = forward.account.account.telegram_user_id
         album = len(forward.posts) > 1
         updates = []
+        origin: dict[str, Any]
         for post, forwarded_id in zip(forward.posts, forward.forwarded_ids, strict=True):
-            if self._kind(forward.account, forward.from_chat_id) is ChatKind.CHANNEL:
-                origin: dict[str, Any] = {
+            if post.forward_origin is not None:
+                origin = post.forward_origin
+            elif self._kind(forward.account, forward.from_chat_id) is ChatKind.CHANNEL:
+                origin = {
                     "type": "channel",
                     "chat": {"id": forward.from_chat_id, "type": "channel", "title": "Master"},
                     "message_id": post.message_id,
@@ -387,6 +394,21 @@ class FakeClient:
         self.fake.deleted_own += [(chat, m) for m in message_ids]
 
 
+def _forwarded_from(posts: tuple[FakePost, ...]) -> ForwardOrigin | None:
+    """What the listener reads of a post that is itself a forward (from Telegram's
+    MessageFwdHeader): the channel post it came from, or only its date."""
+    origins = [p.forward_origin for p in posts if p.forward_origin is not None]
+    if not origins:
+        return None
+    if origins[0]["type"] == "channel":
+        return ForwardOrigin(
+            date=origins[0]["date"],
+            chat_id=origins[0]["chat"]["id"],
+            message_ids=tuple(o["message_id"] for o in origins),
+        )
+    return ForwardOrigin(date=origins[0]["date"])
+
+
 def _channel_post(chat_id: int, posts: tuple[FakePost, ...]) -> ChannelPost:
     return ChannelPost(
         chat_id=chat_id,
@@ -395,4 +417,5 @@ def _channel_post(chat_id: int, posts: tuple[FakePost, ...]) -> ChannelPost:
         date=posts[0].date,
         sender_id=posts[0].sender_id,
         via_bot_id=posts[0].via_bot_id,
+        forwarded_from=_forwarded_from(posts),
     )

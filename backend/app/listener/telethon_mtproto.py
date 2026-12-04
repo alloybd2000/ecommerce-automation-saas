@@ -5,9 +5,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequen
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
-from telethon import TelegramClient, errors, events
+from telethon import TelegramClient, errors, events, utils
 from telethon.sessions import StringSession
-from telethon.tl.types import MessageEntityTextUrl, MessageEntityUrl
+from telethon.tl.types import MessageEntityTextUrl, MessageEntityUrl, PeerChannel
 
 from app.listener.mtproto import (
     Account,
@@ -15,6 +15,7 @@ from app.listener.mtproto import (
     ChatKind,
     CodeSent,
     Dialog,
+    ForwardOrigin,
     LoginRefused,
     MtprotoUnavailable,
     OnPost,
@@ -209,7 +210,25 @@ def _post(messages: list[Any]) -> ChannelPost:
         date=int(first.date.timestamp()),
         sender_id=first.sender_id,
         via_bot_id=first.via_bot_id,
+        forwarded_from=_forwarded_from(messages),
     )
+
+
+def _forwarded_from(messages: list[Any]) -> ForwardOrigin | None:
+    """A forwarded post's origin from its MessageFwdHeader: a channel post (from_id a
+    channel, with channel_post), as the Bot API's "channel" origin; otherwise its date."""
+    headers = [m.fwd_from for m in messages if m.fwd_from is not None]
+    if not headers:
+        return None
+    first = headers[0]
+    date = int(first.date.timestamp())
+    if isinstance(first.from_id, PeerChannel) and first.channel_post is not None:
+        return ForwardOrigin(
+            date,
+            utils.get_peer_id(first.from_id),
+            tuple(h.channel_post for h in headers if h.channel_post is not None),
+        )
+    return ForwardOrigin(date)
 
 
 def _account(user: Any) -> Account:

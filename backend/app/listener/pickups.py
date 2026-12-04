@@ -89,14 +89,16 @@ async def handle_post(
     ended the session first (LoginRefused): catch-up after reconnecting finds it."""
     with log_context(operator_id=user_id, chat_id=post.chat_id, message_id=post.message_ids[0]):
         async with sessionmaker() as db:
-            channel_id = await db.scalar(
-                select(ListenedChannel.id).where(
-                    ListenedChannel.user_id == user_id,
-                    ListenedChannel.chat_id == post.chat_id,
-                    ListenedChannel.listening,
+            channel = (
+                await db.execute(
+                    select(ListenedChannel.id, ListenedChannel.kind).where(
+                        ListenedChannel.user_id == user_id,
+                        ListenedChannel.chat_id == post.chat_id,
+                        ListenedChannel.listening,
+                    )
                 )
-            )
-            if channel_id is None:
+            ).one_or_none()
+            if channel is None:
                 return
             # Any post heard counts: it shows the listener is hearing the channel.
             await db.execute(
@@ -104,7 +106,9 @@ async def handle_post(
                 .where(ListenerConnection.user_id == user_id)
                 .values(last_post_at=datetime.now(UTC))
             )
-            pickup_id = await _pick_up(db, user_id, channel_id, post, forwarding)
+            pickup_id = await _pick_up(
+                db, user_id, channel.id, ChatKind(channel.kind), post, forwarding
+            )
             await db.commit()
         if pickup_id is not None:
             await _forward_picked_up(sessionmaker, jobs, client, pickup_id, post, forwarding)
@@ -173,6 +177,7 @@ async def _pick_up(
     db: AsyncSession,
     user_id: uuid.UUID,
     channel_id: uuid.UUID,
+    kind: ChatKind,
     post: ChannelPost,
     forwarding: ForwardingSettings,
 ) -> uuid.UUID | None:
@@ -200,7 +205,7 @@ async def _pick_up(
             chat_id=post.chat_id,
             message_id=post.message_ids[0],
             message_ids=list(post.message_ids),
-            origin_date=post.date,
+            **_origin(post, kind),
         )
         .on_conflict_do_nothing(
             index_elements=[
@@ -220,6 +225,26 @@ async def _pick_up(
         logger.info("post skipped: its merchants' connections are expired")
         return None
     return pickup_id
+
+
+def _origin(post: ChannelPost, kind: ChatKind) -> dict[str, Any]:
+    """The origin the bot will see on the listener's forward of the post: where a repost
+    came from, else the channel post itself; only a date for a group's own post."""
+    repost = post.forwarded_from
+    if repost is not None:
+        channel = repost.chat_id is not None
+        return {
+            "origin_chat_id": repost.chat_id,
+            "origin_message_ids": list(repost.message_ids) if channel else None,
+            "origin_date": repost.date,
+        }
+    if kind is ChatKind.CHANNEL:
+        return {
+            "origin_chat_id": post.chat_id,
+            "origin_message_ids": list(post.message_ids),
+            "origin_date": post.date,
+        }
+    return {"origin_chat_id": None, "origin_message_ids": None, "origin_date": post.date}
 
 
 async def _forward(
@@ -289,27 +314,28 @@ async def match_forward(
     within: timedelta,
 ) -> MatchedForward | None:
     """The listener's pickup a forward the bot received is for, if the operator's listener
-    account sent it and it matches a recent pickup with messages not yet matched: by chat
-    and message ID for a channel post, by the post's date for a group post (a forward from
-    a group doesn't say which group). Not committed: it commits with the draft."""
+    account sent it and it matches a recent pickup with messages not yet matched, on the
+    origin recorded at pickup: by chat and message ID for a channel origin (the listened
+    channel's own post, or the channel a repost came from), else by date (a forward from
+    a group, or of a person, doesn't say which chat). Not committed: it commits with the
+    draft."""
     if await connection.active_account(db, user_id) != sender_id:
         return None
     origin = message.get("forward_origin") or {}
     found: ColumnElement[bool]
     if origin.get("type") == "channel":
         chat_id = int((origin.get("chat") or {}).get("id", 0))
-        found = (ListenerPickup.chat_id == chat_id) & ListenerPickup.message_ids.contains(
-            [int(origin.get("message_id", 0))]
+        found = (ListenerPickup.origin_chat_id == chat_id) & (
+            ListenerPickup.origin_message_ids.contains([int(origin.get("message_id", 0))])
         )
     elif "date" in origin:
         found = (ListenerPickup.origin_date == int(origin["date"])) & (
-            ListenedChannel.kind == ChatKind.GROUP.value
+            ListenerPickup.origin_chat_id.is_(None)
         )
     else:
         return None
     pickup = await db.scalar(
         select(ListenerPickup)
-        .join(ListenedChannel, ListenedChannel.id == ListenerPickup.listened_channel_id)
         .where(
             ListenerPickup.user_id == user_id,
             ListenerPickup.attempted_at > datetime.now(UTC) - within,
@@ -318,9 +344,14 @@ async def match_forward(
         )
         .order_by(ListenerPickup.picked_up_at)
         .limit(1)
-        .with_for_update(of=ListenerPickup)
+        .with_for_update()
     )
     if pickup is None:
+        if sender_id == await telegram_user_id_of(db, user_id):
+            # The operator's own account listens: a forward by hand is expected.
+            logger.info("forward from the operator's own account matched no pickup")
+        else:
+            logger.warning("listener forward matched no pickup: taken as forwarded by hand")
         return None
     first = pickup.matched == 0
     pickup.matched += 1

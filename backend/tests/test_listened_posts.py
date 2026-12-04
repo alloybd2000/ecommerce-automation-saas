@@ -407,3 +407,104 @@ async def test_an_operator_no_longer_allowed_is_not_listened_for(
     await fake_mtproto.post(DEALS_BD, daraz_post())
 
     assert fake_mtproto.forwards == []
+
+
+# Posts that are themselves forwards: the bot sees the first origin, not the listened chat.
+DARAZ_OFFERS = -1009000000001
+
+
+def from_daraz_offers(message_id: int) -> dict[str, Any]:
+    return {
+        "type": "channel",
+        "chat": {"id": DARAZ_OFFERS, "type": "channel", "title": "Daraz Offers"},
+        "message_id": message_id,
+        "date": 1764200000 + message_id,
+    }
+
+
+async def test_a_listened_channels_repost_of_another_channel_is_from_the_listened_channel(
+    log_in: LogIn,
+    fake_mtproto: FakeMtproto,
+    fake_telegram: FakeTelegram,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+) -> None:
+    await listening(log_in, fake_mtproto)
+
+    await fake_mtproto.post(DEALS_BD, daraz_post(40, forward_origin=from_daraz_offers(7)))
+    [forward] = fake_mtproto.forwards
+    await deliver(fake_mtproto, send_update, run_jobs)
+
+    [summary] = fake_telegram.review_summaries()
+    assert "From Deals BD" in summary.payload["text"]
+    assert fake_mtproto.deleted_own == [("helper_test_bot", forward.forwarded_ids[0])]
+
+
+async def test_a_reposted_album_is_from_the_listened_channel(
+    log_in: LogIn,
+    fake_mtproto: FakeMtproto,
+    fake_telegram: FakeTelegram,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+) -> None:
+    await listening(log_in, fake_mtproto)
+
+    await fake_mtproto.post(
+        DEALS_BD,
+        daraz_post(50, photo="photo-a", forward_origin=from_daraz_offers(8)),
+        FakePost(51, photo="photo-b", forward_origin=from_daraz_offers(9)),
+    )
+    await deliver(fake_mtproto, send_update, run_jobs)
+
+    [summary] = fake_telegram.review_summaries()
+    assert "From Deals BD" in summary.payload["text"]
+
+
+async def test_a_repost_of_a_person_is_from_the_listened_channel(
+    log_in: LogIn,
+    fake_mtproto: FakeMtproto,
+    fake_telegram: FakeTelegram,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+) -> None:
+    await listening(log_in, fake_mtproto)
+    origin = {"type": "hidden_user", "sender_user_name": "Deal Bot", "date": 1764100000}
+
+    await fake_mtproto.post(DEALS_BD, daraz_post(60, forward_origin=origin))
+    await deliver(fake_mtproto, send_update, run_jobs)
+
+    [summary] = fake_telegram.review_summaries()
+    assert "From Deals BD" in summary.payload["text"]
+
+
+async def test_a_groups_repost_of_a_channel_is_from_the_listened_group(
+    log_in: LogIn,
+    fake_mtproto: FakeMtproto,
+    fake_telegram: FakeTelegram,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+) -> None:
+    await listening(log_in, fake_mtproto, channels=(DEAL_HUNTERS,))
+
+    await fake_mtproto.post(
+        DEAL_HUNTERS, daraz_post(70, sender_id=4242, forward_origin=from_daraz_offers(11))
+    )
+    await deliver(fake_mtproto, send_update, run_jobs)
+
+    [summary] = fake_telegram.review_summaries()
+    assert "From Deal Hunters" in summary.payload["text"]
+
+
+async def test_a_listener_forward_matching_no_pickup_is_logged(
+    log_in: LogIn,
+    fake_mtproto: FakeMtproto,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await listening(log_in, fake_mtproto)
+
+    await send_update(forwarded_post(LISTENER_ID, text=f"Unknown {PRODUCT}"))
+    await run_jobs()
+
+    assert "listener forward matched no pickup" in caplog.text

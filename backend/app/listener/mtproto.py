@@ -48,6 +48,18 @@ class Dialog:
 
 
 @dataclass(frozen=True)
+class ForwardOrigin:
+    """Where a post that is itself a forward came from. Forwarded again, it keeps this
+    origin, so it is what the bot sees: a channel post (`chat_id` in the Bot API's form,
+    and the origin's message ID for each of the post's messages), or only a date (a
+    person, a hidden user, a group's anonymous admin)."""
+
+    date: int
+    chat_id: int | None = None
+    message_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
 class ChannelPost:
     """A new post in a chat the account is in: one message, or every message of an album.
     `urls`: every link in it (visible URLs, links behind text, URL buttons)."""
@@ -60,6 +72,9 @@ class ChannelPost:
     # Who posted it, when Telegram says (in groups), and the bot it was sent through.
     sender_id: int | None = None
     via_bot_id: int | None = None
+    # A post that is itself a forward (a repost of another channel, say): where it came
+    # from. The bot then sees that origin, not this chat.
+    forwarded_from: ForwardOrigin | None = None
 
 
 OnPost = Callable[[ChannelPost], Awaitable[None]]

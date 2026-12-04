@@ -403,7 +403,12 @@ class ListenerPickup(Base):
     # The post's first message, and all of them (an album has several).
     message_id: Mapped[int] = mapped_column(BigInteger)
     message_ids: Mapped[list[int]] = mapped_column(JSONB)
-    # When it was posted (Unix seconds): a forward from a group carries only this.
+    # The origin the bot sees on the forward. A channel post: that channel and its message
+    # IDs (the listened channel's own, or, for a repost, the channel it came from). None
+    # when the forward carries only a date: a group's post, or a repost of a person.
+    origin_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    origin_message_ids: Mapped[list[int] | None] = mapped_column(JSONB, nullable=True)
+    # The origin's date (Unix seconds): all a date-only origin has.
     origin_date: Mapped[int] = mapped_column(BigInteger)
     # The forward's messages in the listener's chat with the bot.
     forwarded_message_ids: Mapped[list[int]] = mapped_column(JSONB, server_default="[]")
