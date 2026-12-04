@@ -73,7 +73,7 @@ A forwarded post after link conversion and formatting, waiting for the operator'
 _Avoid_: Post (ambiguous), pending item
 
 **Clean draft**:
-A **Draft** with no **Failed links**. Only clean drafts auto-publish.
+A **Draft** with no **Failed links** whose text fits Telegram's length limit (shorter for a post with media). Only clean drafts auto-publish.
 
 **Approval mode**:
 How a **Draft** gets published: *Manual* (the operator presses Publish now or Reject) or *Auto-publish when clean* (a **Clean draft** publishes without waiting; anything else falls back to Manual). Set on each **Listened channel**, and once in **Publishing settings** for posts the operator forwards by hand.
@@ -98,7 +98,7 @@ _Avoid_: Target, output channel
 One attempt to publish one draft to one destination channel. A draft is never delivered twice to the same destination channel.
 
 **Publishing settings**:
-The single set of defaults that every draft starts from: destination channels, enabled merchants, link policies, text to strip, footer, the **Approval mode** for posts forwarded by hand, the catch-up window, and the **Auto-publish limit**.
+The single set of defaults that every draft starts from: destination channels, enabled merchants, link policies, text to strip, footer, the **Approval mode** for posts forwarded by hand, the catch-up window, and the **Auto-publish limit**. Its **Approval mode** covers only posts forwarded by hand: a draft from a **Listened channel** takes that channel's own mode, and a newly listed channel starts at *Manual*, whatever this one is.
 _Avoid_: Rule, automation rule, preset
 
 **Re-forward**:
