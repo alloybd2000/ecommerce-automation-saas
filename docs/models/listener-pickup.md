@@ -45,4 +45,4 @@ Many-to-one to [`users`](user.md) and to [`listened_channels`](listened-channel.
 
 ## Notes
 
-The unique constraint on `(user_id, chat_id, message_id)` is what makes a post heard twice (live and in catch-up) count once. A pickup skipped because its merchants are expired is kept for the same reason. `chat_id` repeats the listened channel's `chat_id` without a constraint between them. Migration `0020` backfilled `origin_chat_id` and `origin_message_ids` with raw SQL.
+The unique constraint on `(user_id, chat_id, message_id)` is what makes a post heard twice (live and in catch-up) count once. A pickup skipped because its merchants are expired is kept for the same reason. It is stored with `matched` equal to its message count, so the operator forwarding that post by hand is not taken for the listener. `chat_id` repeats the listened channel's `chat_id` without a constraint between them. Migration `0020` backfilled `origin_chat_id` and `origin_message_ids` with raw SQL.

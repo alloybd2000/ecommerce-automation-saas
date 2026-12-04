@@ -112,7 +112,7 @@ class FakeMtproto:
     forwards: list[FakeForward] = field(default_factory=list)
     deleted_own: list[tuple[str | int, int]] = field(default_factory=list)
     # The next forwards fail like this (once each).
-    next_forward_refusals: list[LoginRefused] = field(default_factory=list)
+    next_forward_refusals: list[Exception] = field(default_factory=list)
     # Called inside each forward, before it returns: Telegram delivering the forward to
     # the bot before the listener has heard back.
     during_forward: Any = None

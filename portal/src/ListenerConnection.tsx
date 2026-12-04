@@ -109,7 +109,7 @@ export function ListenerConnection({ csrfToken }: { csrfToken: string }) {
       <CardHeader
         icon={<Icon.Telegram className="size-5" />}
         title="Listener"
-        description="The Telegram account that reads your master channels and forwards Daraz deals to the bot."
+        description="The Telegram account that reads your listened channels and forwards their deal posts to the bot."
         aside={badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
       />
 

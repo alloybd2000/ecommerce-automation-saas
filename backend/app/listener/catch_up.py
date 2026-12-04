@@ -66,7 +66,10 @@ async def catch_up(
                 first_missed = min(first_missed or post.date, post.date)
                 if post.date < oldest:
                     # Only what would have gone to the bot counts, not the chatter.
-                    skipped += pickups.worth_forwarding(post, forwarding)
+                    if pickups.worth_forwarding(post, forwarding):
+                        skipped += 1
+                        with log_context(message_id=post.message_ids[0]):
+                            logger.info("missed post skipped: older than the catch-up window")
                     await pickups.mark_seen(sessionmaker, user_id, chat_id, max(post.message_ids))
                     continue
                 try:

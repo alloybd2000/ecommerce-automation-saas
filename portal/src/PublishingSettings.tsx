@@ -59,7 +59,7 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
       <CardHeader
         icon={<Icon.Zap className="size-5" />}
         title="Publishing settings"
-        description="A clean draft in auto mode (no failed links) publishes at once; anything else waits for your review."
+        description="A clean draft in auto mode (no failed links, text within Telegram's length limit) publishes at once; anything else waits for your review."
       />
       {settings === null ? (
         error ? (
@@ -78,7 +78,7 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
               onChange={(e) => setMode(e.target.value as ApprovalMode)}
               className="mt-1 block h-9 w-full max-w-xs rounded-lg border-0 bg-surface px-2 text-sm text-fg ring-1 ring-inset ring-line-strong"
             >
-              <option value="manual">Manual review</option>
+              <option value="manual">Manual</option>
               <option value="auto_when_clean">Auto-publish when clean</option>
             </select>
             <span className="mt-1 block text-xs text-fg-muted">

@@ -80,7 +80,7 @@ class Listener:
         if not self._settings.listener_run:
             return
         async with self._sessionmaker() as db:
-            users = await connection.active_users(db)
+            users = await connection.active_operators(db)
         for user_id in users:
             self._start(user_id)
         logger.info("listener started for %d connections", len(users))
@@ -207,9 +207,16 @@ class Listener:
                 return
             except LoginRefused as refused:
                 if refused.refusal is Refusal.SESSION_ENDED and active is not None:
-                    await self._session_ended(user_id, active, refused.reason)
-                    return
-                logger.warning("listener failed: %s; reconnecting", refused.reason)
+                    try:
+                        await self._session_ended(user_id, active, refused.reason)
+                    except Exception:
+                        # Not recorded (the database?): the next attempt finds the
+                        # session ended again and records it then.
+                        logger.exception("ended listener session not recorded; retrying")
+                    else:
+                        return
+                else:
+                    logger.warning("listener failed: %s; reconnecting", refused.reason)
             except asyncio.CancelledError:
                 raise
             except Exception:

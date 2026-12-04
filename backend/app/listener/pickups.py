@@ -146,7 +146,9 @@ async def _forward_picked_up(
 ) -> None:
     try:
         forwarded = await _forward(sessionmaker, client, pickup_id, post, forwarding)
-    except LoginRefused:
+    except Exception:
+        # Whatever stopped it (the session ended, Telegram unreachable): the post is not
+        # at the bot, so catch-up or hearing it again may pick it up.
         await _drop(sessionmaker, pickup_id)
         raise
     if forwarded is None:
@@ -222,6 +224,14 @@ async def _pick_up(
     # Its pickup stays, so a post heard again (live and in catch-up) is counted once.
     merchants = _merchants_of(post, forwarding.adapters)
     if await connections.skip_if_expired(db, user_id, merchants):
+        # Nothing of it will be forwarded: counted as all matched, so the operator
+        # forwarding the post by hand (from their own account, also the listener) is
+        # not taken for the listener.
+        await db.execute(
+            update(ListenerPickup)
+            .where(ListenerPickup.id == pickup_id)
+            .values(matched=len(post.message_ids))
+        )
         logger.info("post skipped: its merchants' connections are expired")
         return None
     return pickup_id

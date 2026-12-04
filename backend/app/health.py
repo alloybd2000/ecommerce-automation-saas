@@ -59,14 +59,11 @@ def _listener(user_id: uuid.UUID, view: listener.ListenerView) -> dict[str, Any]
 
 
 def _connection(user_id: uuid.UUID, view: connections.ConnectionView) -> dict[str, Any]:
-    def when(at: datetime | None) -> str | None:
-        return at.isoformat() if at is not None else None
-
     return {
         "operator_id": str(user_id),
         "merchant": view.merchant,
         "status": view.state.value,
-        "last_verified_at": when(view.last_verified_at),
-        "last_checked_at": when(view.last_checked_at),
-        "expired_at": when(view.expired_at),
+        "last_verified_at": _when(view.last_verified_at),
+        "last_checked_at": _when(view.last_checked_at),
+        "expired_at": _when(view.expired_at),
     }

@@ -145,7 +145,7 @@ export function ListenedChannels({
                 onChange={(e) => update(channel, { approval_mode: e.target.value as ApprovalMode })}
                 className="h-8 rounded-lg border-0 bg-surface px-2 text-sm text-fg ring-1 ring-inset ring-line-strong disabled:opacity-50"
               >
-                <option value="manual">Manual review</option>
+                <option value="manual">Manual</option>
                 <option value="auto_when_clean">Auto-publish when clean</option>
               </select>
               <Switch

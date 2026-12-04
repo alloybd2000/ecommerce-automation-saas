@@ -36,7 +36,7 @@ One-to-one with [`users`](user.md), `ON DELETE CASCADE`.
 | --- | --- | --- |
 | Create or update | A finished login stores the new session (upsert per operator) | `backend/app/listener/connection.py` `_connect` |
 | Read | Show the listener's status in the portal and the health report | `backend/app/listener/connection.py` `view`, `of_every_operator` |
-| Read | Find the operators to start listening for at startup | `backend/app/listener/connection.py` `active_users` |
+| Read | Find the operators to start listening for at startup | `backend/app/listener/connection.py` `active_operators` |
 | Read | Open the session for a call to Telegram | `backend/app/listener/connection.py` `active_session` |
 | Read | Tell whose listener account sent a message to the bot | `backend/app/listener/connection.py` `owner_of_account`, `active_account` |
 | Update | Telegram ended the session: mark expired | `backend/app/listener/connection.py` `record_expired` |

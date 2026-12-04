@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -112,6 +113,12 @@ class Settings(DatabaseSettings):
     listener_reconnect_min_seconds: float = 1.0
 
     log_level: str = "INFO"
+
+    @field_validator("owner_telegram_id", "telegram_api_id", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: object) -> object:
+        """`NAME=` in .env (as .env.example has them) means not set, not a bad number."""
+        return None if value == "" else value
 
     @property
     def libpq_url(self) -> str:

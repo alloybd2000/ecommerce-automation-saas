@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from app.listener.mtproto import ChatKind, LoginRefused, Refusal
+from app.listener.mtproto import ChatKind, LoginRefused, Refusal, TelegramUnreachable
 from tests.conftest import (
     OPERATOR_TELEGRAM_ID,
     OTHER_OPERATOR_TELEGRAM_ID,
@@ -391,6 +391,18 @@ async def test_a_post_that_failed_to_forward_is_forwarded_when_heard_again(
 ) -> None:
     await listening(log_in, fake_mtproto)
     fake_mtproto.next_forward_refusals.append(LoginRefused(Refusal.OTHER, detail="CHAT_WRITE"))
+
+    await fake_mtproto.post(DEALS_BD, daraz_post())
+    await fake_mtproto.post(DEALS_BD, daraz_post())
+
+    assert len(fake_mtproto.forwards) == 1
+
+
+async def test_a_post_whose_forward_could_not_reach_telegram_is_forwarded_when_heard_again(
+    log_in: LogIn, fake_mtproto: FakeMtproto
+) -> None:
+    await listening(log_in, fake_mtproto)
+    fake_mtproto.next_forward_refusals.append(TelegramUnreachable("connection lost"))
 
     await fake_mtproto.post(DEALS_BD, daraz_post())
     await fake_mtproto.post(DEALS_BD, daraz_post())

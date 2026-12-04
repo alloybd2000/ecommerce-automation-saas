@@ -126,3 +126,36 @@ async def test_a_post_heard_twice_while_expired_counts_once(
     assert skipped_lines(fake_telegram) == [
         "Skipped 1 Daraz post from listened channels while your Daraz connection was expired."
     ]
+
+
+async def test_a_skipped_post_forwarded_by_hand_is_a_manual_forward(
+    log_in: LogIn,
+    fake_mtproto: FakeMtproto,
+    fake_daraz: FakeDaraz,
+    fake_telegram: FakeTelegram,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+) -> None:
+    # Their own account listens; the listener skipped the post, then they forward it.
+    portal = await listening(log_in, fake_mtproto, account_id=OPERATOR_TELEGRAM_ID)
+    await daraz_expired(portal, fake_daraz)
+    await fake_mtproto.post(DEALS_BD, daraz_post(40))
+    assert fake_mtproto.forwards == []
+
+    await send_update(
+        forwarded_post(
+            OPERATOR_TELEGRAM_ID,
+            text=(text := f"By hand {PRODUCT}"),
+            entities=[entity("url", text, PRODUCT)],
+            forward_origin={
+                "type": "channel",
+                "chat": {"id": DEALS_BD, "type": "channel", "title": "Deals BD"},
+                "message_id": 40,
+                "date": 1764300000,
+            },
+        )
+    )
+    await run_jobs()
+
+    [by_hand] = summaries_to(fake_telegram, OPERATOR_TELEGRAM_ID)
+    assert "From " not in by_hand.payload["text"]

@@ -320,7 +320,7 @@ def _is_active() -> ColumnElement[bool]:
     return ListenerConnection.status == ListenerState.ACTIVE.value
 
 
-async def active_users(db: AsyncSession) -> list[uuid.UUID]:
+async def active_operators(db: AsyncSession) -> list[uuid.UUID]:
     """Operators whose listener connection is active."""
     return list(await db.scalars(select(ListenerConnection.user_id).where(_is_active())))
 
