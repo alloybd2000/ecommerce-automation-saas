@@ -2,6 +2,13 @@
 
 Mermaid diagrams generated from the code. GitHub renders them inline.
 
+## Architecture
+
+| Diagram | File | Covers |
+| --- | --- | --- |
+| C4 system context | [c4-context.md](c4-context.md) | The operator, the system owner, and the outside systems: Telegram, Daraz, link targets, the cron |
+| C4 containers | [c4-container.md](c4-container.md) | Portal, backend process and database, with protocols, and what runs inside the backend process |
+
 ## Data
 
 | Diagram | File | Covers |
