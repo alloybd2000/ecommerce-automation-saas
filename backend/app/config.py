@@ -97,8 +97,12 @@ class Settings(DatabaseSettings):
     # Connecting a listener account takes steps (phone, code, maybe a 2FA password); a
     # login left unfinished this long has to start again.
     listener_login_seconds: float = 10 * 60
-    # Calls to Telegram while connecting or disconnecting a listener account.
+    # Calls to Telegram as a listener account (connecting, and each request after: reading
+    # its chats takes up to twice this, a channel's missed posts four times).
     listener_timeout_seconds: float = 15.0
+    # A listening client is checked this often: one that no longer gets answers from
+    # Telegram (while its connection looks up) is replaced by a fresh one.
+    listener_check_seconds: float = 60.0
     # Run the listener (operators' connected accounts, listening) in this process.
     listener_run: bool = True
     # A forward Telegram asks to delay longer than this is given up (and logged).

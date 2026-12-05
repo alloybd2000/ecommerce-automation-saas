@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequen
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
-from telethon import TelegramClient, errors, events, utils
+from telethon import TelegramClient, errors, events, functions, utils
 from telethon.sessions import StringSession
 from telethon.tl.types import MessageEntityTextUrl, MessageEntityUrl, PeerChannel
 
@@ -39,7 +39,18 @@ def _translated() -> Iterator[None]:
     except errors.RPCError as error:
         raise _refusal(error) from error
     except (OSError, TimeoutError, ConnectionError) as error:
-        raise TelegramUnreachable(str(error)) from error
+        raise TelegramUnreachable(str(error) or "no answer in time") from error
+
+
+@asynccontextmanager
+async def _answered(within_seconds: float) -> AsyncIterator[None]:
+    """Telethon's errors as the seam's, and no answer in time as TelegramUnreachable.
+    Telethon's own timeout covers connecting only: a request on a connection that is up
+    but no longer hears Telegram (its replies dropped after the clock jumped, say) would
+    wait forever."""
+    with _translated():
+        async with asyncio.timeout(within_seconds):
+            yield
 
 
 class TelethonMtproto:
@@ -84,7 +95,7 @@ class TelethonMtproto:
                         raise LoginRefused(Refusal.SESSION_ENDED)
                     # Fills Telethon's cache of chats, so numeric chat IDs resolve.
                     await client.get_dialogs()
-            yield _TelethonClient(client)
+            yield _TelethonClient(client, self._timeout)
         finally:
             await client.disconnect()
 
@@ -114,12 +125,17 @@ class TelethonMtproto:
 
 
 class _TelethonClient:
-    def __init__(self, client: Any) -> None:
+    def __init__(self, client: Any, timeout_seconds: float) -> None:
         self._client = client
+        self._timeout = timeout_seconds
 
     async def list_dialogs(self) -> list[Dialog]:
-        with _translated():
+        async with _answered(self._timeout * 2):
             return [_dialog(dialog) async for dialog in self._client.iter_dialogs()]
+
+    async def check(self) -> None:
+        async with _answered(self._timeout):
+            await self._client(functions.updates.GetStateRequest())
 
     async def listen(self, on_post: OnPost, on_ready: Callable[[], Awaitable[None]]) -> None:
         async def single(event: Any) -> None:
@@ -148,7 +164,8 @@ class _TelethonClient:
                 self._client.remove_event_handler(handler, event)
 
     async def history(self, chat_id: int, after_id: int) -> list[ChannelPost]:
-        with _translated():
+        # Up to ten pages of a hundred messages.
+        async with _answered(self._timeout * 4):
             # The newest missed messages matter most: read newest first, then in order.
             messages = [
                 m
@@ -172,21 +189,21 @@ class _TelethonClient:
         return posts
 
     async def latest_message_id(self, chat_id: int) -> int | None:
-        with _translated():
+        async with _answered(self._timeout):
             latest = await self._client.get_messages(chat_id, limit=1)
         return latest[0].id if latest else None
 
     async def forward(
         self, from_chat_id: int, message_ids: Sequence[int], to: str | int
     ) -> list[int]:
-        with _translated():
+        async with _answered(self._timeout):
             sent = await self._client.forward_messages(
                 to, list(message_ids), from_peer=from_chat_id
             )
         return [m.id for m in (sent if isinstance(sent, list) else [sent]) if m is not None]
 
     async def delete_own(self, chat: str | int, message_ids: Sequence[int]) -> None:
-        with _translated():
+        async with _answered(self._timeout):
             await self._client.delete_messages(chat, list(message_ids), revoke=False)
 
 

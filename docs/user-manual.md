@@ -361,7 +361,9 @@ job's URL (A6).
 **Checking on the system:** open `<public address>/health`. It shows whether the database
 is reachable and each operator's Daraz connection status (`active`, `expired` or
 `not_connected`), with when it was last checked and found expired. It also lists each
-operator's listener status, with when it last received a post and when it expired.
+operator's listener status, with when it last received a post and when it expired, and
+`listening`: whether it is connected to Telegram right now. `active` with `listening: false`
+for more than a few minutes means posts aren't being picked up.
 
 **Stopping the system:** `docker compose --profile tunnel down`. The database is kept.
 Adding `-v` wipes it, after which every operator must be allowlisted again (A5) and log

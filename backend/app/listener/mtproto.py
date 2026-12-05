@@ -165,10 +165,16 @@ class MtprotoUnavailable(Exception):
 
 class Client(Protocol):
     """A connected client, logged in as one account. Telegram allows one live client per
-    session, so everything done as a connected account goes through one of these."""
+    session, so everything done as a connected account goes through one of these. Every
+    request has a time limit: without an answer in time it raises TelegramUnreachable."""
 
     async def list_dialogs(self) -> list[Dialog]:
         """Every chat the account is in."""
+        ...
+
+    async def check(self) -> None:
+        """Make one cheap request. Raises TelegramUnreachable when Telegram doesn't answer
+        in time: the connection may look up and still hear nothing."""
         ...
 
     async def listen(self, on_post: OnPost, on_ready: Callable[[], Awaitable[None]]) -> None:

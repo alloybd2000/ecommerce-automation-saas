@@ -333,13 +333,12 @@ async def test_health_lists_each_operators_listener(
     first = await log_in(OPERATOR_TELEGRAM_ID)
     await log_in(OTHER_OPERATOR_TELEGRAM_ID)
     await connect(first, fake_mtproto)
+    await fake_mtproto.wait_listening(PHONE)
 
     health = (await client.get("/health")).json()
 
-    assert sorted(listener["status"] for listener in health["listeners"]) == [
-        "active",
-        "not_connected",
-    ]
+    listeners = sorted((found["status"], found["listening"]) for found in health["listeners"])
+    assert listeners == [("active", True), ("not_connected", False)]
 
 
 async def test_the_real_adapter_without_a_telegram_app_refuses_before_calling_telegram() -> None:

@@ -6,6 +6,10 @@ function errorMessage(error: unknown): string {
   if (error instanceof ApiError && [404, 409, 422, 502, 503].includes(error.status)) {
     return error.message;
   }
+  // The proxy in front of the backend gave up waiting (the list is read from Telegram).
+  if (error instanceof ApiError && error.status === 504) {
+    return "Telegram took too long to answer. Please try again.";
+  }
   return "Something went wrong. Please try again.";
 }
 

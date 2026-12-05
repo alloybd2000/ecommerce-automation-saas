@@ -119,6 +119,9 @@ class FakeMtproto:
     _listening: dict[str, Any] = field(default_factory=dict)
     # Sessions whose live client is to lose its connection.
     _dropped: set[str] = field(default_factory=set)
+    # Clients (by identity) that no longer get answers from Telegram.
+    _deaf: set[int] = field(default_factory=set)
+    _clients: list["FakeClient"] = field(default_factory=list)
     _ids: Iterator[int] = field(default_factory=lambda: itertools.count(1))
     _update_ids: Iterator[int] = field(default_factory=lambda: itertools.count(900_000))
 
@@ -166,6 +169,18 @@ class FakeMtproto:
         async with asyncio.timeout(2):
             while self.listening(phone):  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
+
+    def go_deaf(self, phone: str) -> None:
+        """The account's live client stops getting answers from Telegram while its
+        connection stays up: each request runs out of time. A fresh client works."""
+        self._deaf.update(
+            id(client) for client in self._clients if self.sessions[client.session].phone == phone
+        )
+
+    def deaf(self, phone: str) -> bool:
+        return any(
+            id(c) in self._deaf for c in self._clients if self.sessions[c.session].phone == phone
+        )
 
     def end_sessions(self) -> None:
         """Every session stops working, as when the account logs them out in Telegram."""
@@ -244,7 +259,13 @@ class FakeMtproto:
     async def connect(self, session: str) -> AsyncIterator["FakeClient"]:
         self._call()
         self._alive(session)
-        yield FakeClient(self, session)
+        client = FakeClient(self, session)
+        self._clients.append(client)
+        try:
+            yield client
+        finally:
+            self._clients.remove(client)
+            self._deaf.discard(id(client))
 
     def listening(self, phone: str) -> bool:
         """A client of the account's has caught up and is listening for posts."""
@@ -332,7 +353,7 @@ class FakeMtproto:
         self.logged_out.append(session)
 
 
-@dataclass
+@dataclass(eq=False)
 class FakeClient:
     fake: FakeMtproto
     session: str
@@ -341,10 +362,18 @@ class FakeClient:
     def _account(self) -> FakeAccount:
         return self.fake.accounts[self.fake.sessions[self.session].phone]
 
+    def _answered(self) -> None:
+        if id(self) in self.fake._deaf:
+            raise TelegramUnreachable("no answer in time")
+
     async def list_dialogs(self) -> list[Dialog]:
         self.fake._call()
         self.fake._alive(self.session)
+        self._answered()
         return list(self._account.dialogs)
+
+    async def check(self) -> None:
+        self._answered()
 
     async def listen(self, on_post: Any, on_ready: Any) -> None:
         self.fake._alive(self.session)

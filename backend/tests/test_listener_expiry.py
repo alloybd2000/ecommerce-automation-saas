@@ -112,6 +112,37 @@ async def test_a_network_drop_reconnects_without_an_alert(
     assert alerts(fake_telegram) == []
 
 
+@pytest.mark.settings(telegram_bot_username="helper_test_bot", listener_check_seconds=0.02)
+async def test_a_client_telegram_no_longer_answers_is_replaced_without_an_alert(
+    log_in: LogIn, fake_mtproto: FakeMtproto, fake_telegram: FakeTelegram, run_jobs: RunJobs
+) -> None:
+    portal = await listening(log_in, fake_mtproto)
+
+    fake_mtproto.go_deaf(PHONE)
+    async with asyncio.timeout(2):
+        while fake_mtproto.deaf(PHONE):  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    await fake_mtproto.wait_listening(PHONE)
+    await fake_mtproto.post(DEALS_BD, daraz_post())
+    await run_jobs()
+
+    assert len(fake_mtproto.forwards) == 1
+    assert (await portal.listener())["status"] == "active"
+    assert alerts(fake_telegram) == []
+
+
+async def test_listing_channels_through_a_client_telegram_no_longer_answers_fails_readably(
+    log_in: LogIn, fake_mtproto: FakeMtproto
+) -> None:
+    portal = await listening(log_in, fake_mtproto)
+
+    fake_mtproto.go_deaf(PHONE)
+    listed = await portal.listened_channels()
+
+    assert listed.status_code == 502
+    assert listed.json()["detail"] == "Telegram couldn't be reached. Please try again."
+
+
 async def test_a_session_found_ended_while_forwarding_expires_and_stops_listening(
     log_in: LogIn, fake_mtproto: FakeMtproto, fake_telegram: FakeTelegram, run_jobs: RunJobs
 ) -> None:

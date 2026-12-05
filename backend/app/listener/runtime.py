@@ -112,6 +112,11 @@ class Listener:
         async with self.client(user_id) as client:
             await client.delete_own(self._forwarding.forward_to, message_ids)
 
+    def listening(self, user_id: uuid.UUID) -> bool:
+        """The operator's listener is connected to Telegram right now (not reconnecting,
+        and not stopped)."""
+        return user_id in self._live
+
     @contextlib.asynccontextmanager
     async def client(self, user_id: uuid.UUID) -> AsyncIterator[Client]:
         """The operator's connected client: their live listener's, or a brief connection.
@@ -197,10 +202,7 @@ class Listener:
                     connected.set()
                     delay = self._settings.listener_reconnect_min_seconds
                     logger.info("listener connected to Telegram")
-                    await client.listen(
-                        functools.partial(self._on_post, user_id, client),
-                        functools.partial(self._catch_up, user_id, client),
-                    )
+                    await self._listen(user_id, client)
                 logger.warning("listener disconnected; reconnecting")
             except connection.ListenerUnavailable:
                 logger.info("listener stopped: no active connection")
@@ -217,6 +219,8 @@ class Listener:
                         return
                 else:
                     logger.warning("listener failed: %s; reconnecting", refused.reason)
+            except TelegramUnreachable as unreachable:
+                logger.warning("listener lost Telegram: %s; reconnecting", unreachable)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -226,6 +230,32 @@ class Listener:
                 self._live.pop(user_id, None)
             await asyncio.sleep(delay)
             delay = min(delay * 2, _MAX_BACKOFF_SECONDS)
+
+    async def _listen(self, user_id: uuid.UUID, client: Client) -> None:
+        """Listen until the connection ends, checking now and then that Telegram still
+        answers. A client can stay connected and hear nothing (after the host's clock
+        jumped, Telethon drops everything Telegram sends): the check then raises
+        TelegramUnreachable, and the supervisor connects a fresh client."""
+        listening = asyncio.create_task(
+            client.listen(
+                functools.partial(self._on_post, user_id, client),
+                functools.partial(self._catch_up, user_id, client),
+            )
+        )
+        try:
+            while True:
+                done, _ = await asyncio.wait(
+                    {listening}, timeout=self._settings.listener_check_seconds
+                )
+                if done:
+                    break
+                await client.check()
+        finally:
+            if not listening.done():
+                listening.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await listening
+        await listening
 
     async def _catch_up(self, user_id: uuid.UUID, client: Client) -> None:
         async with self._sessionmaker() as db:

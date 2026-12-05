@@ -1,6 +1,6 @@
 """GET /health: whether the database is reachable, and each operator's merchant and
 listener connections (so the system owner sees when an operator's Daraz connection or
-listener account has expired)."""
+listener account has expired, or an active listener isn't connected to Telegram)."""
 
 import asyncio
 import logging
@@ -40,7 +40,10 @@ async def health(request: Request) -> JSONResponse:
             "status": "ok",
             "database": "ok",
             "connections": [_connection(user_id, view) for user_id, view in found],
-            "listeners": [_listener(user_id, view) for user_id, view in listeners],
+            "listeners": [
+                _listener(user_id, view, request.app.state.listener.listening(user_id))
+                for user_id, view in listeners
+            ],
         }
     )
 
@@ -49,10 +52,13 @@ def _when(at: datetime | None) -> str | None:
     return at.isoformat() if at is not None else None
 
 
-def _listener(user_id: uuid.UUID, view: listener.ListenerView) -> dict[str, Any]:
+def _listener(user_id: uuid.UUID, view: listener.ListenerView, listening: bool) -> dict[str, Any]:
     return {
         "operator_id": str(user_id),
         "status": view.state.value,
+        # Connected to Telegram right now. False with an active status: reconnecting (or
+        # this process doesn't run the listener), so posts aren't being picked up.
+        "listening": listening,
         "last_post_at": _when(view.last_post_at),
         "expired_at": _when(view.expired_at),
     }
