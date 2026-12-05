@@ -78,6 +78,9 @@ export type PublishingSettings = {
   catch_up_minutes: number;
   /** At most this many drafts auto-published per rolling hour; null for no limit. */
   auto_publish_limit: number | null;
+  /** A listened post with the same products as one from the last N hours waits for
+   * review (a Duplicate); null switches the check off. */
+  duplicate_window_hours: number | null;
 };
 
 /** A channel or group the listener account is in (or was, when `joined` is false). */

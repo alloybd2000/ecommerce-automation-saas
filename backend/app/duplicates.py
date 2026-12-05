@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app import publishing_settings
 from app.links.pipeline import LinkResult
 from app.models import Draft, ListenedChannel, RememberedPost, User
 
@@ -62,13 +63,12 @@ def fingerprint(links: Iterable[LinkResult]) -> str | None:
     return hashlib.sha256("\n".join(keys).encode()).hexdigest()
 
 
-async def spot(
-    db: AsyncSession, draft: Draft, links: Iterable[LinkResult], *, window: timedelta
-) -> None:
+async def spot(db: AsyncSession, draft: Draft, links: Iterable[LinkResult]) -> None:
     """Remember the products of a draft whose links were just processed, and if it is a
-    listened post with the same ones as a remembered post from within `window`, mark it a
-    Duplicate, with the note for its review summary. The most recent such post is the one
-    named, and one whose publishing failed doesn't count.
+    listened post with the same ones as a remembered post from within the operator's
+    duplicate window, mark it a Duplicate, with the note for its review summary. The most
+    recent such post is the one named, and one whose publishing failed doesn't count.
+    With the window switched off nothing is checked, and the post is still remembered.
 
     The caller holds the draft's row lock and commits. The operator's row is locked until
     then, so of two posts with the same products exactly one is the first.
@@ -86,6 +86,9 @@ async def spot(
         source = await db.scalar(
             select(ListenedChannel.title).where(ListenedChannel.id == draft.listened_channel_id)
         )
+    hours = (await publishing_settings.view(db, draft.user_id)).duplicate_window_hours
+    if draft.listened_channel_id is not None and hours is not None:
+        window = timedelta(hours=hours)
         earlier = await db.scalar(
             select(RememberedPost)
             .where(

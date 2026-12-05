@@ -116,7 +116,6 @@ async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> 
             uuid.UUID(draft_id),
             adapters=adapters,
             expander=dependencies["link_expander"],
-            duplicate_window=timedelta(seconds=settings.duplicate_window_seconds),
         )
         await converter.convert(uuid.UUID(draft_id), adapters)
         await _show_for_review(

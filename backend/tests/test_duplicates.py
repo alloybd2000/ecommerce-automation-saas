@@ -1,16 +1,16 @@
-"""Duplicates (ADR-0008, `.scratch/duplicates/` ticket 01): a post picked up from a
-listened channel with the same set of product keys as a post from the last 24 hours is
-posted in the master channel but never auto-publishes, and its review summary names the
-earlier post and what happened to it. Posts forwarded by hand are never Duplicates."""
+"""Duplicates (ADR-0008, `.scratch/duplicates/` tickets 01 and 02): a post picked up from
+a listened channel with the same set of product keys as a post from within the operator's
+duplicate window (24 hours unless they change it) is posted in the master channel but
+never auto-publishes, and its review summary names the earlier post and what happened to
+it. Posts forwarded by hand are never Duplicates."""
 
 import asyncio
 import re
-from datetime import timedelta
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app import duplicates
 from app.links.content import Location, LocationKind
@@ -71,6 +71,27 @@ async def two_channels(
 
 def auto_published(fake: FakeTelegram) -> int:
     return len(published_to(fake)) // len(DESTINATIONS)
+
+
+async def set_window(portal: Portal, hours: int | None) -> httpx.Response:
+    return await portal.http.put(
+        "/api/publishing-settings",
+        json={"duplicate_window_hours": hours},
+        headers={"X-CSRF-Token": portal.csrf_token},
+    )
+
+
+async def hours_pass(app: FastAPI, hours: int) -> None:
+    """Every remembered post arrived (and was decided) `hours` earlier than it did."""
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            text(
+                "UPDATE remembered_posts SET arrived_at = arrived_at - make_interval(hours => :h),"
+                " decided_at = decided_at - make_interval(hours => :h)"
+            ),
+            {"h": hours},
+        )
+        await db.commit()
 
 
 def notes(fake: FakeTelegram) -> list[str]:
@@ -309,17 +330,16 @@ async def test_of_two_copies_arriving_together_exactly_one_is_the_first(
     links = [
         LinkResult(Location(LocationKind.TEXT), AIR_FRYER, LinkStatus.PENDING, product_key="p:1")
     ]
-    day = timedelta(days=1)
     sessionmaker = app.state.sessionmaker
 
     async with sessionmaker() as one, sessionmaker() as other:
         first_id, second_id = await one.scalars(select(Draft.id).order_by(Draft.created_at))
         first = await one.get(Draft, first_id, with_for_update=True)
-        await duplicates.spot(one, first, links, window=day)
+        await duplicates.spot(one, first, links)
 
         async def the_other_draft() -> bool:
             second = await other.get(Draft, second_id, with_for_update=True)
-            await duplicates.spot(other, second, links, window=day)
+            await duplicates.spot(other, second, links)
             duplicate = bool(second.duplicate)
             await other.commit()
             return duplicate
@@ -333,7 +353,6 @@ async def test_of_two_copies_arriving_together_exactly_one_is_the_first(
         assert await meanwhile
 
 
-@pytest.mark.settings(telegram_bot_username="helper_test_bot", duplicate_window_seconds=1)
 async def test_past_the_window_a_copy_is_not_a_duplicate(
     log_in: LogIn,
     fake_mtproto: FakeMtproto,
@@ -341,20 +360,26 @@ async def test_past_the_window_a_copy_is_not_a_duplicate(
     fake_daraz: FakeDaraz,
     send_update: Webhook,
     run_jobs: RunJobs,
+    app: FastAPI,
 ) -> None:
     await two_channels(log_in, fake_mtproto, fake_telegram, fake_daraz)
     await fake_mtproto.post(DEALS_BD, deal(10, "Air fryer deal", AIR_FRYER))
     await deliver(fake_mtproto, send_update, run_jobs)
 
-    await asyncio.sleep(1.1)
-    await fake_mtproto.post(GADGET_DEALS, deal(20, "Fryer!", AIR_FRYER))
+    await hours_pass(app, 23)
+    await fake_mtproto.post(GADGET_DEALS, deal(20, "Kettle deal", KETTLE))
+    await fake_mtproto.post(DEALS_BD, deal(11, "Kettle deal", KETTLE))
+    await deliver(fake_mtproto, send_update, run_jobs)
+    await hours_pass(app, 2)
+    await fake_mtproto.post(GADGET_DEALS, deal(21, "Fryer!", AIR_FRYER))
     await deliver(fake_mtproto, send_update, run_jobs)
 
-    assert auto_published(fake_telegram) == 2
-    assert notes(fake_telegram) == []
+    # The fryer came back after 25 hours; the kettle's copy came at once.
+    assert auto_published(fake_telegram) == 3
+    [note] = notes(fake_telegram)
+    assert "from Gadget Deals" in note
 
 
-@pytest.mark.settings(telegram_bot_username="helper_test_bot", duplicate_window_seconds=3)
 async def test_each_copy_starts_the_window_again(
     log_in: LogIn,
     fake_mtproto: FakeMtproto,
@@ -362,23 +387,116 @@ async def test_each_copy_starts_the_window_again(
     fake_daraz: FakeDaraz,
     send_update: Webhook,
     run_jobs: RunJobs,
+    app: FastAPI,
 ) -> None:
     await two_channels(log_in, fake_mtproto, fake_telegram, fake_daraz)
     await fake_mtproto.post(DEALS_BD, deal(10, "Air fryer deal", AIR_FRYER))
     await deliver(fake_mtproto, send_update, run_jobs)
-    await asyncio.sleep(2)
+    await hours_pass(app, 20)
     await fake_mtproto.post(GADGET_DEALS, deal(20, "Fryer!", AIR_FRYER))
     await deliver(fake_mtproto, send_update, run_jobs)
 
-    # Past the window of the first post, inside the window of its copy.
-    await asyncio.sleep(2)
+    # 30 hours after the first post, 10 after its copy.
+    await hours_pass(app, 10)
     await fake_mtproto.post(GADGET_DEALS, deal(21, "Fryer, last call", AIR_FRYER))
     await deliver(fake_mtproto, send_update, run_jobs)
 
     assert auto_published(fake_telegram) == 1
     first_copy, second_copy = notes(fake_telegram)
-    assert "from Deals BD, published at" in first_copy
+    # Decided the day before, or today, depending on when the test runs: the time alone,
+    # or with its date.
+    assert re.fullmatch(
+        r"Same products as a post from Deals BD, published at (\d+ \w{3}, )?\d\d:\d\d", first_copy
+    )
     assert "from Gadget Deals, waiting since" in second_copy
+
+
+async def test_the_operator_sets_the_window_in_hours(
+    log_in: LogIn,
+    fake_mtproto: FakeMtproto,
+    fake_telegram: FakeTelegram,
+    fake_daraz: FakeDaraz,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+    app: FastAPI,
+) -> None:
+    portal = await two_channels(log_in, fake_mtproto, fake_telegram, fake_daraz)
+    assert (await set_window(portal, 1)).json()["duplicate_window_hours"] == 1
+    await fake_mtproto.post(DEALS_BD, deal(10, "Air fryer deal", AIR_FRYER))
+    await deliver(fake_mtproto, send_update, run_jobs)
+
+    await hours_pass(app, 2)
+    await fake_mtproto.post(GADGET_DEALS, deal(20, "Fryer!", AIR_FRYER))
+    await deliver(fake_mtproto, send_update, run_jobs)
+
+    assert auto_published(fake_telegram) == 2
+    assert notes(fake_telegram) == []
+
+
+async def test_with_the_window_off_nothing_is_checked_but_posts_are_still_remembered(
+    log_in: LogIn,
+    fake_mtproto: FakeMtproto,
+    fake_telegram: FakeTelegram,
+    fake_daraz: FakeDaraz,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+) -> None:
+    portal = await two_channels(log_in, fake_mtproto, fake_telegram, fake_daraz)
+    assert (await set_window(portal, None)).json()["duplicate_window_hours"] is None
+    await fake_mtproto.post(DEALS_BD, deal(10, "Air fryer deal", AIR_FRYER))
+    await deliver(fake_mtproto, send_update, run_jobs)
+    await fake_mtproto.post(GADGET_DEALS, deal(20, "Fryer!", AIR_FRYER))
+    await deliver(fake_mtproto, send_update, run_jobs)
+    assert auto_published(fake_telegram) == 2
+    assert notes(fake_telegram) == []
+
+    # Switched on: a copy of a post that arrived while it was off is a Duplicate.
+    await set_window(portal, 24)
+    await fake_mtproto.post(GADGET_DEALS, deal(21, "Fryer, again", AIR_FRYER))
+    await deliver(fake_mtproto, send_update, run_jobs)
+    assert auto_published(fake_telegram) == 2
+    assert len(notes(fake_telegram)) == 1
+
+
+async def test_changing_the_window_leaves_a_waiting_duplicate_as_it_is(
+    log_in: LogIn,
+    fake_mtproto: FakeMtproto,
+    fake_telegram: FakeTelegram,
+    fake_daraz: FakeDaraz,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+) -> None:
+    portal = await two_channels(log_in, fake_mtproto, fake_telegram, fake_daraz)
+    await fake_mtproto.post(DEALS_BD, deal(10, "Air fryer deal", AIR_FRYER))
+    await deliver(fake_mtproto, send_update, run_jobs)
+    await fake_mtproto.post(GADGET_DEALS, deal(20, "Fryer!", AIR_FRYER))
+    await deliver(fake_mtproto, send_update, run_jobs)
+
+    await set_window(portal, None)
+    await run_jobs()
+
+    assert auto_published(fake_telegram) == 1
+    [summary] = fake_telegram.review_summaries()
+    assert summary.payload["text"].startswith("Same products as")
+    assert buttons(summary) == ["Publish now", "Reject"]
+
+
+async def test_the_window_defaults_to_24_hours_and_takes_1_to_168_or_off(log_in: LogIn) -> None:
+    portal = await log_in(OPERATOR_TELEGRAM_ID)
+
+    settings = (await portal.http.get("/api/publishing-settings")).json()
+    assert settings["duplicate_window_hours"] == 24
+
+    assert (await set_window(portal, 0)).status_code == 422
+    assert (await set_window(portal, 169)).status_code == 422
+    assert (await set_window(portal, 168)).json()["duplicate_window_hours"] == 168
+    # Another setting saved without it: the window is unchanged.
+    other = await portal.http.put(
+        "/api/publishing-settings",
+        json={"catch_up_minutes": 45},
+        headers={"X-CSRF-Token": portal.csrf_token},
+    )
+    assert other.json()["duplicate_window_hours"] == 168
 
 
 async def test_a_duplicate_takes_no_slot_of_the_auto_publish_limit(
