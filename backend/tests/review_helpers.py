@@ -28,6 +28,32 @@ async def operator_with_channels(
     return portal
 
 
+MASTER_CHANNEL = -1001555000001
+
+
+async def with_master_channel(
+    portal: Portal, fake: FakeTelegram, chat_id: int = MASTER_CHANNEL
+) -> Portal:
+    """The operator's private master channel, where the bot and the operator are admins
+    who can post, registered in the portal."""
+    if chat_id not in fake.channels:
+        fake.add_channel(chat_id, title="Deals Staging")
+        fake.set_member(chat_id, fake.bot_id, "administrator")
+    fake.set_member(chat_id, portal.telegram_user_id, "administrator")
+    (await portal.set_master_channel(str(chat_id))).raise_for_status()
+    return portal
+
+
+def messages_in(fake: FakeTelegram, chat_id: int) -> list[SentRequest]:
+    """Every message the bot sent, edited or deleted in a chat."""
+    return [
+        r
+        for r in fake.requests
+        if r.payload.get("chat_id") == chat_id
+        and (r.method.startswith(("send", "edit")) or r.method == "deleteMessage")
+    ]
+
+
 def buttons(summary: SentRequest) -> list[str]:
     keyboard: list[list[dict[str, Any]]] = summary.payload["reply_markup"]["inline_keyboard"]
     return [button["text"] for row in keyboard for button in row]

@@ -1,5 +1,6 @@
-"""Review in the operator chat: the summary message under each preview, its buttons, and
-what pressing them does."""
+"""Review where a draft is posted (the operator's master channel; the operator chat for
+drafts recorded without one): the summary message under each post, its buttons, and what
+pressing them does."""
 
 import logging
 import uuid
@@ -137,10 +138,10 @@ async def _acknowledge(
         if draft.summary_message_id is not None:
             with telegram_tasks.permanent_errors_ignored("summary not edited"):
                 await telegram.edit_message_text(
-                    draft.operator_chat_id, draft.summary_message_id, CONVERTING
+                    draft.review_chat_id, draft.summary_message_id, CONVERTING
                 )
         elif not draft.preview_message_ids and draft.ack_message_id is None:
-            sent = await telegram.send_message(draft.operator_chat_id, CONVERTING)
+            sent = await telegram.send_message(draft.review_chat_id, CONVERTING)
             draft.ack_message_id = int(sent["message_id"])
             await db.commit()
         return True
@@ -162,7 +163,7 @@ async def _show_for_review(
         draft = await session.get(Draft, draft_id, with_for_update=True)
         if draft is None or draft.status != drafts.DraftStatus.CONVERTING:
             return
-        chat_id = draft.operator_chat_id
+        chat_id = draft.review_chat_id
         with log_context(operator_id=draft.user_id):
             links = await link_results(session, draft.id)
             content = converted_content(draft, links)
@@ -260,7 +261,7 @@ async def _auto_publish(
     if draft.ack_message_id is not None:
         # The result line will be all the operator sees of this draft.
         with telegram_tasks.permanent_errors_ignored("acknowledgement not deleted"):
-            await telegram.delete_message(draft.operator_chat_id, draft.ack_message_id)
+            await telegram.delete_message(draft.review_chat_id, draft.ack_message_id)
         draft.ack_message_id = None
     await session.commit()
     # If this is lost, startup and /tick queue publishing again (resume_interrupted).
@@ -294,7 +295,7 @@ async def _edit_summary(
     assert draft.summary_message_id is not None
     try:
         await telegram.edit_message_text(
-            draft.operator_chat_id,
+            draft.review_chat_id,
             draft.summary_message_id,
             summary_text(lines, failed_links=failed_links),
             reply_markup=review_buttons(draft.id, failed_links=failed_links),
@@ -322,8 +323,9 @@ REJECTED_SUMMARY = "Rejected. The draft was deleted."
 
 
 async def handle_press(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> None:
-    """Act on a review button. The presser must own the draft and the draft must still be
-    ready; otherwise nothing changes and the presser gets a short notice."""
+    """Act on a review button. The presser must own the draft (whoever else is in the
+    master channel can look, not decide) and the draft must still be ready; otherwise
+    nothing changes and the presser gets a short notice."""
     notice = await _act(db, jobs, press)
     await jobs.defer_answer_button(press.callback_query_id, notice)
 
@@ -367,7 +369,7 @@ async def _act(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> str:
             await jobs.defer_send_preview(draft.id)
             logger.info("retry requested")
             return RETRYING_NOTICE
-        chat_id, summary_message_id = draft.operator_chat_id, draft.summary_message_id
+        chat_id, summary_message_id = draft.review_chat_id, draft.summary_message_id
         await db.delete(draft)
         await db.commit()
         if summary_message_id is not None:

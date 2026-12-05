@@ -15,12 +15,13 @@ A forwarded or listened post waiting to be converted, reviewed and published. It
 | --- | --- | --- | --- |
 | `id` | uuid | PK | |
 | `user_id` | uuid | FK `users.id`, indexed | The operator |
-| `operator_chat_id` | bigint | | The operator's own chat with the bot, where previews go |
+| `operator_chat_id` | bigint | | The operator's private chat with the bot: where alerts about the draft go |
+| `review_chat_id` | bigint | | The chat the draft's post and review summary are in, fixed when it is recorded: the operator's master channel, or the operator chat if they had none then. ADR-0006 has no such fallback: it stays until `.scratch/master-channel/` ticket 05 holds those drafts instead |
 | `forwarded_content` | jsonb | | The post as forwarded (`ForwardedContent.to_json()`) |
 | `processed_content` | jsonb | null | The post once its links are processed; null until then |
 | `publishable_content` | jsonb | null | The post as it will be published, links converted; null until then |
 | `status` | varchar(32) | | `DraftStatus`: `collecting`, `converting`, `ready`, `publishing` |
-| `preview_message_ids` | jsonb | default `[]` | Message IDs of the preview in the operator chat |
+| `preview_message_ids` | jsonb | default `[]` | Message IDs of the draft's post in its review chat (`review_chat_id`) |
 | `media_group_id` | varchar(64) | null | The album the parts share |
 | `album_parts` | jsonb | default `[]` | Parts received so far, as `{message_id, content}` |
 | `last_part_at` | timestamptz | null | When the last album part arrived |

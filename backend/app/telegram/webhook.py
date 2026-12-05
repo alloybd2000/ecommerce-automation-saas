@@ -50,8 +50,8 @@ async def telegram_webhook(
 
     async with request.app.state.sessionmaker() as session:
         user_id = await resolve_operator(session, incoming.sender_id)
-        # Previews go to the operator chat: the operator's own chat with the bot, not
-        # their listener account's.
+        # The operator chat is the operator's own chat with the bot, not their listener
+        # account's: alerts go there (and drafts, while they have no master channel).
         operator_chat_id = incoming.chat_id
         if user_id is None and (owner := await pickups.listener_owner(session, incoming.sender_id)):
             user_id, operator_chat_id = owner

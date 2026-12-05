@@ -34,6 +34,7 @@ One-to-one to [`users`](user.md), `ON DELETE CASCADE`.
 | Read | Show the master channel in the portal | `backend/app/master_channel.py` `of` |
 | Update | Re-verify: record the bot's status and the current title and username | `backend/app/master_channel.py` `reverify` |
 | Delete | The operator removes their master channel | `backend/app/master_channel.py` `remove` |
+| Read | Decide where a new draft is posted and reviewed | `backend/app/drafts.py` `_review_chat_id` |
 | Read | Refuse the master channel as a destination channel | `backend/app/channels.py` `register` |
 | Read | Keep the master channel out of the list of chats that can be listened to | `backend/app/listener/channels.py` `_account_chats` |
 | Read | Never pick up posts from the operator's own master channel | `backend/app/listener/pickups.py` `_pick_up` |
@@ -41,4 +42,4 @@ One-to-one to [`users`](user.md), `ON DELETE CASCADE`.
 
 ## Notes
 
-Drafts are not posted to it yet: that is `.scratch/master-channel/` tickets 03 to 06.
+A draft keeps the chat it was recorded with (`drafts.review_chat_id`), so replacing or removing the master channel does not move drafts already posted.

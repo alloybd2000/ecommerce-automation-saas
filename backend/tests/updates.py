@@ -70,9 +70,10 @@ def button_press(
     chat_id: int | None = None,
     update_id: int | None = None,
 ) -> dict[str, Any]:
-    """An inline button pressed under a bot message in the private chat `chat_id`
-    (the presser's own chat unless given)."""
+    """An inline button pressed under a bot message in the chat `chat_id`: the presser's
+    own private chat unless given; a negative ID is a channel (the master channel)."""
     update_id = update_id if update_id is not None else next(_update_ids)
+    chat_id = chat_id if chat_id is not None else from_user_id
     return {
         "update_id": update_id,
         "callback_query": {
@@ -81,7 +82,7 @@ def button_press(
             "message": {
                 "message_id": message_id,
                 "date": 1764230400,
-                "chat": {"id": chat_id if chat_id is not None else from_user_id, "type": "private"},
+                "chat": {"id": chat_id, "type": "channel" if chat_id < 0 else "private"},
             },
             "chat_instance": "ci-1",
             "data": callback_data,

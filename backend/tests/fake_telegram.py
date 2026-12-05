@@ -203,7 +203,7 @@ class FakeTelegram:
                 {
                     "message_id": sent.message_id if i == 0 else next(self._message_ids),
                     "date": 1764230400,
-                    "chat": {"id": payload.get("chat_id"), "type": "private"},
+                    "chat": self._chat(payload.get("chat_id")),
                 }
                 for i in range(len(payload["media"]))
             ]
@@ -211,9 +211,14 @@ class FakeTelegram:
         result = {
             "message_id": sent.message_id,
             "date": 1764230400,
-            "chat": {"id": payload.get("chat_id"), "type": "private"},
+            "chat": self._chat(payload.get("chat_id")),
         }
         return httpx.Response(200, json={"ok": True, "result": result})
+
+    def _chat(self, chat_id: Any) -> dict[str, Any]:
+        """The chat of a message the bot sent: one of the channels, or a private chat."""
+        channel = self.channels.get(chat_id) if isinstance(chat_id, int) else None
+        return {"id": chat_id, "type": channel.type if channel else "private"}
 
     def _find_channel(self, chat_id: int | str) -> FakeChannel | None:
         if isinstance(chat_id, str) and chat_id.startswith("@"):

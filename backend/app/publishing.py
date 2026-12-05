@@ -189,7 +189,7 @@ class _Publisher:
             total = await db.scalar(select(func.count()).where(Delivery.draft_id == self.draft_id))
         try:
             await self.telegram.edit_message_text(
-                draft.operator_chat_id, draft.summary_message_id, _progress(total or 0)
+                draft.review_chat_id, draft.summary_message_id, _progress(total or 0)
             )
         except TelegramError as error:
             logger.info("progress not shown: %s", error.description)
@@ -329,7 +329,7 @@ class _Publisher:
                 # Queued before the draft goes, and retried on its own: showing the
                 # result never holds up deleting the draft.
                 await self.jobs.defer_edit_message(
-                    draft.operator_chat_id, draft.summary_message_id, _report(outcome, results)
+                    draft.review_chat_id, draft.summary_message_id, _report(outcome, results)
                 )
             await db.delete(draft)
             await db.commit()

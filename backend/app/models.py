@@ -88,7 +88,12 @@ class Draft(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    # The operator's private chat with the bot: where alerts about the draft go.
     operator_chat_id: Mapped[int] = mapped_column(BigInteger)
+    # The chat the draft's post and review summary are in, fixed when it is recorded: the
+    # operator's master channel (ADR-0006), or the operator chat if they had none then.
+    # That fallback is not in the ADR: it goes when such drafts are held instead.
+    review_chat_id: Mapped[int] = mapped_column(BigInteger)
     # ForwardedContent.to_json() (app/telegram/updates.py)
     forwarded_content: Mapped[dict[str, Any]] = mapped_column(JSONB)
     # The post once its links are processed, with merchant links still as forwarded (same

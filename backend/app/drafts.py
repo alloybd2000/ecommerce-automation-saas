@@ -9,7 +9,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Draft, TelegramUpdate
+from app.models import Draft, MasterChannel, TelegramUpdate
 from app.publishing_settings import ApprovalMode
 from app.telegram.client import TelegramClient
 from app.telegram.updates import ForwardedContent
@@ -57,6 +57,16 @@ async def _link_update(session: AsyncSession, update_id: int, draft_id: uuid.UUI
     )
 
 
+async def _review_chat_id(session: AsyncSession, user_id: uuid.UUID, operator_chat_id: int) -> int:
+    """The chat a new draft is posted and reviewed in: the operator's master channel, or
+    the operator chat while they have none (until drafts are held instead: ADR-0006 has no
+    operator-chat review)."""
+    master_chat_id = await session.scalar(
+        select(MasterChannel.chat_id).where(MasterChannel.user_id == user_id)
+    )
+    return master_chat_id if master_chat_id is not None else operator_chat_id
+
+
 async def record_forward(
     session: AsyncSession,
     *,
@@ -87,6 +97,7 @@ async def record_forward(
     draft = Draft(
         user_id=user_id,
         operator_chat_id=operator_chat_id,
+        review_chat_id=await _review_chat_id(session, user_id, operator_chat_id),
         forwarded_content=content.to_json(),
         status=DraftStatus.CONVERTING,
         listened_channel_id=listened_channel_id,
@@ -131,6 +142,7 @@ async def record_album_part(
             id=uuid.uuid4(),
             user_id=user_id,
             operator_chat_id=operator_chat_id,
+            review_chat_id=await _review_chat_id(session, user_id, operator_chat_id),
             forwarded_content={},
             status=DraftStatus.COLLECTING,
             media_group_id=media_group_id,
@@ -180,9 +192,9 @@ def fits_telegram(content: ForwardedContent) -> bool:
 
 
 async def send_post(telegram: TelegramClient, chat_id: int, content: ForwardedContent) -> list[int]:
-    """Send a draft's post to a chat: as the preview to the operator chat, and as the
-    published post to a destination channel. Returns the message IDs (several for an
-    album)."""
+    """Send a draft's post to a chat: for review, to the draft's review chat (the master
+    channel), and as the published post to a destination channel. Returns the message IDs
+    (several for an album)."""
     if len(content.media) > 1:
         sent_album = await telegram.send_media_group(
             chat_id, content.media, caption=content.text, caption_entities=content.entities
@@ -209,7 +221,7 @@ async def edit_post(
     telegram: TelegramClient, chat_id: int, message_ids: list[int], content: ForwardedContent
 ) -> None:
     """Show `content` in a post sent earlier with send_post (its media unchanged): the
-    preview, after a retry converted more of its links."""
+    draft's post under review, after a retry converted more of its links."""
     first = message_ids[0]
     if content.media:
         # An album carries its caption on its first item, and no buttons.
