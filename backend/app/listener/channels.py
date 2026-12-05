@@ -3,8 +3,8 @@ listened to, and with which approval mode.
 
 The account's chats are read live from Telegram each time; only chats the operator has set
 something on are stored (a personal account's other chats are none of the system's
-business). The operator's own destination channels are never offered, so that
-auto-publish can't feed on its own posts.
+business). The operator's own destination channels and master channel are never offered,
+so that the bot's own posts can't come back in.
 """
 
 import uuid
@@ -17,7 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.listener.mtproto import ChatKind, Dialog
-from app.models import Channel, ListenedChannel
+from app.models import Channel, ListenedChannel, MasterChannel
 from app.publishing_settings import ApprovalMode
 
 if TYPE_CHECKING:
@@ -39,6 +39,10 @@ class IsDestination(Exception):
     reason = (
         "This is one of your destination channels: listening to it would republish your own posts."
     )
+
+
+class IsMasterChannel(Exception):
+    reason = "This is your master channel: listening to it would pick up the bot's own posts."
 
 
 class ChatRole(StrEnum):
@@ -64,10 +68,11 @@ class ListenedChannelView:
 @dataclass(frozen=True)
 class _AccountChats:
     """The channels and groups the listener account is in, without the operator's
-    destination channels, and those destination channels' chat IDs."""
+    destination channels and master channel, and those channels' chat IDs."""
 
     chats: dict[int, Dialog]
     destinations: set[int]
+    master: int | None
 
 
 async def _account_chats(
@@ -77,15 +82,18 @@ async def _account_chats(
     listens). Raises ListenerUnavailable, LoginRefused (SESSION_ENDED: the connection is
     then marked expired), TelegramUnreachable, MtprotoUnavailable."""
     destinations = set(await db.scalars(select(Channel.chat_id).where(Channel.user_id == user_id)))
+    master = await db.scalar(select(MasterChannel.chat_id).where(MasterChannel.user_id == user_id))
     await db.commit()
     async with listener.client(user_id) as client:
         dialogs = await client.list_dialogs()
     chats = {
         dialog.chat_id: dialog
         for dialog in dialogs
-        if dialog.kind is not ChatKind.PRIVATE and dialog.chat_id not in destinations
+        if dialog.kind is not ChatKind.PRIVATE
+        and dialog.chat_id not in destinations
+        and dialog.chat_id != master
     }
-    return _AccountChats(chats, destinations)
+    return _AccountChats(chats, destinations, master)
 
 
 async def _stored(db: AsyncSession, user_id: uuid.UUID) -> dict[int, ListenedChannel]:
@@ -153,7 +161,9 @@ async def list_channels(
     views += [
         _view(chat_id, None, row)
         for chat_id, row in stored.items()
-        if chat_id not in account.chats and chat_id not in account.destinations
+        if chat_id not in account.chats
+        and chat_id not in account.destinations
+        and chat_id != account.master
     ]
     return sorted(views, key=lambda v: (not v.listening, v.title.casefold(), v.chat_id))
 
@@ -168,11 +178,13 @@ async def update_channel(
     approval_mode: ApprovalMode | None = None,
 ) -> ListenedChannelView:
     """Switch listening on or off, or set the approval mode. Raises IsDestination,
-    ChannelNotFound, NotJoined (switching on a chat the account has left), and what
+    IsMasterChannel, ChannelNotFound, NotJoined (switching on a chat the account has left), and what
     reading the account's chats raises."""
     account = await _account_chats(db, listener, user_id)
     if chat_id in account.destinations:
         raise IsDestination
+    if chat_id == account.master:
+        raise IsMasterChannel
     dialog = account.chats.get(chat_id)
     row = (await _stored(db, user_id)).get(chat_id)
     if dialog is None and row is None:

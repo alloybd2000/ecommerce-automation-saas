@@ -257,6 +257,29 @@ class Portal:
             f"/api/channels/{channel_id}", headers={"X-CSRF-Token": self.csrf_token}
         )
 
+    async def master_channel(self) -> dict[str, Any] | None:
+        response = await self.http.get("/api/master-channel")
+        response.raise_for_status()
+        found: dict[str, Any] | None = response.json()["master_channel"]
+        return found
+
+    async def set_master_channel(self, channel: str) -> httpx.Response:
+        return await self.http.put(
+            "/api/master-channel",
+            json={"channel": channel},
+            headers={"X-CSRF-Token": self.csrf_token},
+        )
+
+    async def reverify_master_channel(self) -> httpx.Response:
+        return await self.http.post(
+            "/api/master-channel/verify", headers={"X-CSRF-Token": self.csrf_token}
+        )
+
+    async def remove_master_channel(self) -> httpx.Response:
+        return await self.http.delete(
+            "/api/master-channel", headers={"X-CSRF-Token": self.csrf_token}
+        )
+
     async def daraz_connection(self) -> httpx.Response:
         return await self.http.get("/api/connections/daraz")
 

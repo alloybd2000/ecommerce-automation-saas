@@ -1,6 +1,7 @@
 """GET /health: whether the database is reachable, and each operator's merchant and
-listener connections (so the system owner sees when an operator's Daraz connection or
-listener account has expired, or an active listener isn't connected to Telegram)."""
+listener connections and master channel (so the system owner sees when an operator's
+Daraz connection or listener account has expired, an active listener isn't connected to
+Telegram, or the bot can't post in a master channel)."""
 
 import asyncio
 import logging
@@ -13,7 +14,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import connections
+from app import connections, master_channel
 from app.links.merchants import enabled_adapters
 from app.listener import connection as listener
 
@@ -32,6 +33,7 @@ async def health(request: Request) -> JSONResponse:
             async with sessionmaker() as db:
                 found = await connections.of_every_operator(db, enabled_adapters())
                 listeners = await listener.of_every_operator(db)
+                masters = await master_channel.of_every_operator(db)
     except Exception:
         logger.warning("health check: database unreachable", exc_info=True)
         return JSONResponse({"status": "error", "database": "unreachable"}, status_code=503)
@@ -43,6 +45,14 @@ async def health(request: Request) -> JSONResponse:
             "listeners": [
                 _listener(user_id, view, request.app.state.listener.listening(user_id))
                 for user_id, view in listeners
+            ],
+            "master_channels": [
+                {
+                    "operator_id": str(master.user_id),
+                    "status": master.status,
+                    "last_checked_at": _when(master.last_checked_at),
+                }
+                for master in masters
             ],
         }
     )

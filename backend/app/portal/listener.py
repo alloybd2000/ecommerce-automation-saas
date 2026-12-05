@@ -77,7 +77,7 @@ async def _run[T](step: Awaitable[T]) -> T:
         raise HTTPException(status_code=409, detail=error.reason) from error
     except channels.ChannelNotFound as error:
         raise HTTPException(status_code=404, detail=error.reason) from error
-    except (channels.NotJoined, channels.IsDestination) as error:
+    except (channels.NotJoined, channels.IsDestination, channels.IsMasterChannel) as error:
         raise HTTPException(status_code=409, detail=error.reason) from error
     except connection.PhoneRefused as refused:
         raise HTTPException(status_code=422, detail=refused.reason) from refused

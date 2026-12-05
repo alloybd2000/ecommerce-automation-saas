@@ -13,6 +13,7 @@ async def test_health_reports_the_database_reachable(client: httpx.AsyncClient) 
         "database": "ok",
         "connections": [],
         "listeners": [],
+        "master_channels": [],
     }
 
 

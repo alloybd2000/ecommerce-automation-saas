@@ -30,12 +30,13 @@ Many-to-one to [`users`](user.md), `ON DELETE CASCADE`. Referenced by [`deliveri
 
 | Operation | Business action | Where |
 | --- | --- | --- |
-| Create | Register a channel after checking that both the bot and the operator can post there | `backend/app/channels.py` `register` |
+| Create | Register a channel after checking that both the bot and the operator can post there, and that it is not the operator's master channel | `backend/app/channels.py` `register` |
 | Read | List the operator's channels in the portal | `backend/app/channels.py` `list_channels` |
 | Update | Re-verify: record the bot's status and the current title and username | `backend/app/channels.py` `reverify`, `record_status` |
 | Delete | The operator removes a channel | `backend/app/channels.py` `remove` |
 | Read | Decide whether a draft can publish, and create one delivery per channel | `backend/app/publishing.py` `has_channels`, `start` |
 | Read, Update | Before each send, check the bot's rights and record the result | `backend/app/publishing.py` `claim_next`, `_record_channel_status` |
+| Read | Refuse a destination channel as the master channel | `backend/app/master_channel.py` `register` |
 | Read | Keep destination channels out of the list of chats that can be listened to | `backend/app/listener/channels.py` `_account_chats` |
 | Read | Never pick up posts from the operator's own destination channel | `backend/app/listener/pickups.py` `_pick_up` |
 

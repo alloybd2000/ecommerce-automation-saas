@@ -20,7 +20,7 @@ An operator. Every operator-owned table references this row by `user_id`.
 
 ## Relationships
 
-Referenced by 13 tables, all `ON DELETE CASCADE`: [`login_identities`](login-identity.md), [`portal_sessions`](portal-session.md), [`drafts`](draft.md), [`affiliate_link_cache`](affiliate-link-cache.md), [`channels`](channel.md), [`merchant_connections`](merchant-connection.md), [`connection_expiries`](connection-expiry.md), [`listener_connections`](listener-connection.md), [`listener_logins`](listener-login.md), [`listened_channels`](listened-channel.md), [`listener_pickups`](listener-pickup.md), [`publishing_settings`](publishing-settings.md), [`auto_publish_events`](auto-publish-event.md).
+Referenced by 14 tables, all `ON DELETE CASCADE`: [`login_identities`](login-identity.md), [`portal_sessions`](portal-session.md), [`drafts`](draft.md), [`affiliate_link_cache`](affiliate-link-cache.md), [`channels`](channel.md), [`master_channels`](master-channel.md), [`merchant_connections`](merchant-connection.md), [`connection_expiries`](connection-expiry.md), [`listener_connections`](listener-connection.md), [`listener_logins`](listener-login.md), [`listened_channels`](listened-channel.md), [`listener_pickups`](listener-pickup.md), [`publishing_settings`](publishing-settings.md), [`auto_publish_events`](auto-publish-event.md).
 
 ## Use cases
 

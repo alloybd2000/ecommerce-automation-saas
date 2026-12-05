@@ -1,6 +1,6 @@
 # Database models
 
-Index of the 20 database models, all defined in `backend/app/models.py`. One file per model, kept flat: the project defines every model in that one module and one schema, so there is no grouping of its own to follow.
+Index of the 21 database models, all defined in `backend/app/models.py`. One file per model, kept flat: the project defines every model in that one module and one schema, so there is no grouping of its own to follow.
 
 | Model | Table | Purpose |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ Index of the 20 database models, all defined in `backend/app/models.py`. One fil
 | [ListenerLogin](listener-login.md) | `listener_logins` | A listener login the operator has started in the portal and not finished: Telegram sent a code, and may have asked for the 2FA password. |
 | [ListenerPickup](listener-pickup.md) | `listener_pickups` | A post the listener picked up in a listened channel and forwarded to the bot. |
 | [LoginIdentity](login-identity.md) | `login_identities` | Maps an external login (`provider`, `provider_user_id`) to a user. |
+| [MasterChannel](master-channel.md) | `master_channels` | An operator's master channel: their own private channel that the bot posts every draft into, where it is reviewed. |
 | [MerchantConnection](merchant-connection.md) | `merchant_connections` | An operator's logged-in access to one merchant's affiliate dashboard, used to generate affiliate links as them. |
 | [PortalSession](portal-session.md) | `portal_sessions` | A logged-in portal session. |
 | [PublishingSettings](publishing-settings.md) | `publishing_settings` | An operator's publishing settings. |

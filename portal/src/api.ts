@@ -43,6 +43,15 @@ export type ConnectionTest = {
   error: string | null;
 };
 
+/** The operator's master channel: their own private channel that drafts are posted to. */
+export type MasterChannel = {
+  chat_id: number;
+  title: string;
+  username: string | null;
+  status: ChannelStatus;
+  last_checked_at: string;
+};
+
 /** The operator's listener connection: their Telegram account that reads source channels.
  * Status and account only; the session never comes back. */
 export type Listener = {
@@ -191,6 +200,27 @@ export const api = {
     }),
 
   /** Read live from Telegram each time: the refresh after joining a channel. */
+  masterChannel: () => request<{ master_channel: MasterChannel | null }>("/api/master-channel"),
+
+  setMasterChannel: (csrfToken: string, channel: string) =>
+    request<{ master_channel: MasterChannel }>("/api/master-channel", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      body: JSON.stringify({ channel }),
+    }),
+
+  reverifyMasterChannel: (csrfToken: string) =>
+    request<{ master_channel: MasterChannel }>("/api/master-channel/verify", {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrfToken },
+    }),
+
+  removeMasterChannel: (csrfToken: string) =>
+    request<void>("/api/master-channel", {
+      method: "DELETE",
+      headers: { "X-CSRF-Token": csrfToken },
+    }),
+
   listenedChannels: () => request<{ channels: ListenedChannel[] }>("/api/listener/channels"),
 
   updateListenedChannel: (csrfToken: string, chatId: number, changes: ListenedChannelChanges) =>

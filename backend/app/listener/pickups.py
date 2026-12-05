@@ -32,7 +32,13 @@ from app.links.merchants import MerchantAdapter
 from app.listener import connection
 from app.listener.mtproto import ChannelPost, ChatKind, Client, LoginRefused, Refusal
 from app.log import log_context
-from app.models import Channel, ListenedChannel, ListenerConnection, ListenerPickup
+from app.models import (
+    Channel,
+    ListenedChannel,
+    ListenerConnection,
+    ListenerPickup,
+    MasterChannel,
+)
 
 if TYPE_CHECKING:
     from app.listener.runtime import Listener
@@ -191,6 +197,15 @@ async def _pick_up(
     )
     if is_destination is not None:
         logger.warning("listened channel is a destination channel; post skipped")
+        return None
+    # Nor their master channel: its posts are the bot's own drafts.
+    is_master = await db.scalar(
+        select(MasterChannel.id).where(
+            MasterChannel.user_id == user_id, MasterChannel.chat_id == post.chat_id
+        )
+    )
+    if is_master is not None:
+        logger.warning("listened channel is the master channel; post skipped")
         return None
     if not worth_forwarding(post, forwarding):
         logger.debug("post without a merchant link, or the bot's own, skipped")

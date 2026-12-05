@@ -23,6 +23,7 @@ from app.portal.api import router as portal_router
 from app.portal.channels import router as channels_router
 from app.portal.connections import router as connections_router
 from app.portal.listener import router as listener_router
+from app.portal.master_channel import router as master_channel_router
 from app.portal.publishing_settings import router as publishing_settings_router
 from app.telegram.client import TelegramClient
 from app.telegram.rate_limit import Limits, SendRateLimiter
@@ -118,6 +119,7 @@ def create_app(settings: Settings | None = None, *, mtproto: Mtproto | None = No
     app.include_router(channels_router)
     app.include_router(connections_router)
     app.include_router(listener_router)
+    app.include_router(master_channel_router)
     app.include_router(publishing_settings_router)
     app.include_router(tick_router)
     return app

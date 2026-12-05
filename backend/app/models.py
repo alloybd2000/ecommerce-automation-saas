@@ -227,6 +227,25 @@ class Channel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class MasterChannel(Base):
+    """An operator's master channel: their own private channel that the bot posts every
+    draft into, where it is reviewed (ADR-0006). At most one per operator."""
+
+    __tablename__ = "master_channels"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), unique=True
+    )
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    title: Mapped[str] = mapped_column(String(255))
+    username: Mapped[str | None] = mapped_column(String(64))
+    # app.channels.ChannelStatus
+    status: Mapped[str] = mapped_column(String(32))
+    last_checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Delivery(Base):
     """One attempt to publish one draft to one destination channel. Unique on (draft,
     channel), so a draft is never delivered twice to the same channel."""
