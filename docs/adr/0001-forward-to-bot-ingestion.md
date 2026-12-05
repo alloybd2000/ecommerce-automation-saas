@@ -9,6 +9,6 @@ The original brief (v2.1, §5.1) had a Telegram user account (Telethon) listenin
 ## Consequences
 
 - The operator, not a rule, decides which posts enter the system. Automatic pickup of every new post is gone.
-- Deliberately re-forwarding a published post is allowed and creates a new draft. No duplicate-content or product-key check runs across drafts.
+- Deliberately re-forwarding a published post is allowed and creates a new draft. No duplicate-content or product-key check runs across drafts. (Changed by ADR-0008 for posts picked up from listened channels; a re-forward by hand is still never checked.)
 - Channels with "Restrict saving content" turned on cannot be forwarded from.
 - If automatic listening is wanted later, it means bringing back a user-account session and an always-on worker.
