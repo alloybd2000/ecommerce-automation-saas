@@ -2,6 +2,7 @@
 there, and only the operator decides (master channel ticket 03)."""
 
 import pytest
+from fastapi import FastAPI
 
 from tests.conftest import (
     OPERATOR_TELEGRAM_ID,
@@ -23,6 +24,7 @@ from tests.review_helpers import (
     messages_in,
     operator_with_channels,
     press,
+    shown_in_the_operator_chat,
     summary_edits,
     with_master_channel,
 )
@@ -233,13 +235,18 @@ async def test_a_press_by_anyone_but_the_operator_is_refused(
     assert len(channel_posts(fake_telegram, "sendMessage")) == len(CHANNELS)
 
 
+@pytest.mark.without_master_channel
 async def test_a_preview_already_in_the_operator_chat_keeps_working_once_a_master_channel_is_set(
-    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
+    app: FastAPI,
+    log_in: LogIn,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+    fake_telegram: FakeTelegram,
 ) -> None:
     portal = await operator_with_channels(log_in, fake_telegram)
     operator = portal.telegram_user_id
-    old = await forward_and_review(
-        send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Old deal")
+    old = await shown_in_the_operator_chat(
+        app, send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Old deal")
     )
     assert old.payload["chat_id"] == operator
 
@@ -255,13 +262,18 @@ async def test_a_preview_already_in_the_operator_chat_keeps_working_once_a_maste
     assert messages_in(fake_telegram, MASTER_CHANNEL) == []
 
 
+@pytest.mark.without_master_channel
 async def test_a_preview_already_in_the_operator_chat_can_still_be_rejected(
-    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
+    app: FastAPI,
+    log_in: LogIn,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+    fake_telegram: FakeTelegram,
 ) -> None:
     portal = await operator_with_channels(log_in, fake_telegram)
     operator = portal.telegram_user_id
-    old = await forward_and_review(
-        send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Old deal")
+    old = await shown_in_the_operator_chat(
+        app, send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Old deal")
     )
 
     await with_master_channel(portal, fake_telegram)
@@ -289,23 +301,6 @@ async def test_a_draft_recorded_before_the_master_channel_was_removed_stays_ther
     await run_jobs()
 
     assert summary_edits(fake_telegram, summary)[-1].startswith("Published to 2 channels ✓")
-
-
-async def test_without_a_master_channel_a_draft_is_still_reviewed_in_the_operator_chat(
-    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
-) -> None:
-    # Until drafts are held instead (master channel ticket 05).
-    portal = await with_master_channel(
-        await operator_with_channels(log_in, fake_telegram), fake_telegram
-    )
-    operator = portal.telegram_user_id
-    await portal.remove_master_channel()
-
-    summary = await forward_and_review(
-        send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Deal!")
-    )
-
-    assert summary.payload["chat_id"] == operator
 
 
 @pytest.mark.settings(telegram_bot_username="helper_test_bot")

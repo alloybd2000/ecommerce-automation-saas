@@ -44,6 +44,35 @@ async def with_master_channel(
     return portal
 
 
+async def shown_in_the_operator_chat(
+    app: FastAPI,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+    fake: FakeTelegram,
+    update: dict[str, Any],
+) -> SentRequest:
+    """Forward a post as an operator from before master channels, whose drafts were shown
+    and reviewed in the operator chat (such drafts keep working after the upgrade), and
+    return its review summary. The one place a draft is put in the operator chat: the
+    system no longer does it, so the test writes what the upgrade left behind. For an
+    operator without a master channel."""
+    await send_update(update)
+    await run_jobs()
+    async with app.state.sessionmaker() as db:
+        [draft_id] = (
+            await db.execute(
+                text(
+                    "UPDATE drafts SET status = 'converting', review_chat_id = operator_chat_id "
+                    "WHERE status = 'held' RETURNING id"
+                )
+            )
+        ).scalars()
+        await db.commit()
+    await app.state.jobs.defer_send_preview(draft_id)
+    await run_jobs()
+    return fake.review_summaries()[-1]
+
+
 def messages_in(fake: FakeTelegram, chat_id: int) -> list[SentRequest]:
     """Every message the bot sent, edited or deleted in a chat."""
     return [

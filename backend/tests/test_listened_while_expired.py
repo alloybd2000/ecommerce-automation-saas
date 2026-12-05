@@ -4,7 +4,7 @@ skipped and counted, not failed-link drafts; one line once Daraz works again."""
 import pytest
 
 from app.review import FAILED_SUMMARY
-from tests.conftest import OPERATOR_TELEGRAM_ID, LogIn, Portal, RunJobs, Webhook
+from tests.conftest import OPERATOR_TELEGRAM_ID, LogIn, Portal, RunJobs, Webhook, master_channel_of
 from tests.fake_daraz import FakeDaraz
 from tests.fake_mtproto import FakeMtproto
 from tests.fake_telegram import FakeTelegram
@@ -52,7 +52,7 @@ async def test_listened_daraz_posts_are_skipped_while_daraz_is_expired_then_coun
         await fake_mtproto.post(DEALS_BD, daraz_post(message_id))
     await deliver(fake_mtproto, send_update, run_jobs)
     assert fake_mtproto.forwards == []
-    assert summaries_to(fake_telegram, OPERATOR_TELEGRAM_ID) == []
+    assert summaries_to(fake_telegram, master_channel_of(OPERATOR_TELEGRAM_ID)) == []
 
     await connect(portal, fake_daraz, FRESH_SESSION)
     await run_jobs()
@@ -103,7 +103,7 @@ async def test_a_manual_forward_while_expired_is_still_a_failed_link_draft(
     )
     await run_jobs()
 
-    [summary] = summaries_to(fake_telegram, OPERATOR_TELEGRAM_ID)
+    [summary] = summaries_to(fake_telegram, master_channel_of(OPERATOR_TELEGRAM_ID))
     assert FAILED_SUMMARY in summary.payload["text"]
 
 
@@ -157,5 +157,5 @@ async def test_a_skipped_post_forwarded_by_hand_is_a_manual_forward(
     )
     await run_jobs()
 
-    [by_hand] = summaries_to(fake_telegram, OPERATOR_TELEGRAM_ID)
+    [by_hand] = summaries_to(fake_telegram, master_channel_of(OPERATOR_TELEGRAM_ID))
     assert "From " not in by_hand.payload["text"]

@@ -2,11 +2,14 @@
 kept apart from destination and listened channels (master channel ticket 02)."""
 
 import httpx
+import pytest
 
 from tests.conftest import OPERATOR_TELEGRAM_ID, OTHER_OPERATOR_TELEGRAM_ID, LogIn
 from tests.fake_mtproto import FakeMtproto
 from tests.fake_telegram import FakeTelegram
 from tests.test_listened_channels import PHONE, by_id, connected, listed, source_channels
+
+pytestmark = pytest.mark.without_master_channel
 
 STAGING = -1001555000001
 OTHER_STAGING = -1001555000002

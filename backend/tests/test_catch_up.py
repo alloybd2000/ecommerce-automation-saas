@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from tests.conftest import OPERATOR_TELEGRAM_ID, LogIn, RunJobs, Webhook
+from tests.conftest import OPERATOR_TELEGRAM_ID, LogIn, RunJobs, Webhook, master_channel_of
 from tests.fake_mtproto import FakeMtproto, FakePost
 from tests.fake_telegram import FakeTelegram
 from tests.test_listened_posts import (
@@ -54,7 +54,7 @@ async def test_posts_missed_for_ten_minutes_become_drafts_in_order(
     await deliver(fake_mtproto, send_update, run_jobs)
 
     assert [f.posts[0].message_id for f in fake_mtproto.forwards] == [1, 2, 3]
-    assert len(summaries_to(fake_telegram, OPERATOR_TELEGRAM_ID)) == 3
+    assert len(summaries_to(fake_telegram, master_channel_of(OPERATOR_TELEGRAM_ID))) == 3
     assert offline_lines(fake_telegram) == []
 
 
@@ -112,7 +112,7 @@ async def test_a_post_both_caught_up_and_heard_live_is_one_draft(
     await deliver(fake_mtproto, send_update, run_jobs)
 
     assert len(fake_mtproto.forwards) == 1
-    assert len(summaries_to(fake_telegram, OPERATOR_TELEGRAM_ID)) == 1
+    assert len(summaries_to(fake_telegram, master_channel_of(OPERATOR_TELEGRAM_ID))) == 1
 
 
 async def test_a_channel_switched_off_and_on_again_has_no_backlog_from_while_it_was_off(

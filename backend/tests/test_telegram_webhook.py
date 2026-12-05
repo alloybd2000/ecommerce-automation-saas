@@ -11,6 +11,7 @@ from tests.conftest import (
     RunJobs,
     Webhook,
     become_operator,
+    master_channel_of,
 )
 from tests.fake_telegram import FakeTelegram
 from tests.updates import forwarded_post
@@ -42,7 +43,7 @@ async def test_operator_forward_comes_back_as_a_preview_of_the_post(
 
     assert response.status_code == 200
     assert fake_telegram.posts("sendMessage") == [
-        {"chat_id": operator, "text": "Deal! Grab it", "entities": entities}
+        {"chat_id": master_channel_of(operator), "text": "Deal! Grab it", "entities": entities}
     ]
 
 
@@ -64,7 +65,7 @@ async def test_photo_forward_comes_back_with_the_same_photo_and_caption(
     assert fake_telegram.posts("sendMessage") == []
     assert fake_telegram.calls("sendPhoto") == [
         {
-            "chat_id": operator,
+            "chat_id": master_channel_of(operator),
             "photo": "large-id",
             "caption": "Sale today",
             "caption_entities": caption_entities,

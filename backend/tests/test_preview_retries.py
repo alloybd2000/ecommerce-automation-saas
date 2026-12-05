@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from tests.conftest import RunJobs, Webhook
+from tests.conftest import RunJobs, Webhook, master_channel_of
 from tests.fake_telegram import FakeTelegram
 from tests.updates import forwarded_post
 
@@ -24,7 +24,9 @@ async def test_preview_is_retried_after_a_telegram_server_error(
     await send_update(forwarded_post(operator, text="Deal!"))
     await run_jobs()
 
-    assert fake_telegram.posts("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
+    assert fake_telegram.posts("sendMessage") == [
+        {"chat_id": master_channel_of(operator), "text": "Deal!"}
+    ]
 
 
 async def test_preview_is_retried_after_a_network_error(
@@ -35,7 +37,9 @@ async def test_preview_is_retried_after_a_network_error(
     await send_update(forwarded_post(operator, text="Deal!"))
     await run_jobs()
 
-    assert fake_telegram.posts("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
+    assert fake_telegram.posts("sendMessage") == [
+        {"chat_id": master_channel_of(operator), "text": "Deal!"}
+    ]
 
 
 async def test_rate_limited_preview_waits_for_retry_after_then_is_sent(
@@ -52,13 +56,14 @@ async def test_rate_limited_preview_waits_for_retry_after_then_is_sent(
     await run_jobs()
 
     assert sent_before_retry_after == []
-    assert fake_telegram.posts("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
+    assert fake_telegram.posts("sendMessage") == [
+        {"chat_id": master_channel_of(operator), "text": "Deal!"}
+    ]
 
 
-@pytest.mark.parametrize(
-    "status, description",
-    [(400, "Bad Request: message text is empty"), (403, "Forbidden: bot was blocked by the user")],
-)
+# A refusal because the bot can't post in the master channel holds the draft instead
+# (tests/test_held_drafts.py).
+@pytest.mark.parametrize("status, description", [(400, "Bad Request: message text is empty")])
 async def test_preview_rejected_permanently_by_telegram_is_not_retried(
     operator: int,
     send_update: Webhook,

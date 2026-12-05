@@ -34,7 +34,9 @@ One-to-one to [`users`](user.md), `ON DELETE CASCADE`.
 | Read | Show the master channel in the portal | `backend/app/master_channel.py` `of` |
 | Update | Re-verify: record the bot's status and the current title and username | `backend/app/master_channel.py` `reverify` |
 | Delete | The operator removes their master channel | `backend/app/master_channel.py` `remove` |
-| Read | Decide where a new draft is posted and reviewed | `backend/app/drafts.py` `_review_chat_id` |
+| Read | Decide where a draft is posted and reviewed, or that it is held | `backend/app/master_channel.py` `usable_chat_id`; `backend/app/review.py` `_acknowledge`, `_show_for_review` |
+| Update | Record that the bot can't post there when it refuses a draft | `backend/app/master_channel.py` `record_refusal` |
+| Read, Update | On /tick, look again at a master channel that didn't work and has drafts held for it | `backend/app/master_channel.py` `recheck_unusable` |
 | Read | Refuse the master channel as a destination channel | `backend/app/channels.py` `register` |
 | Read | Keep the master channel out of the list of chats that can be listened to | `backend/app/listener/channels.py` `_account_chats` |
 | Read | Never pick up posts from the operator's own master channel | `backend/app/listener/pickups.py` `_pick_up` |

@@ -14,6 +14,7 @@ from tests.conftest import (
     Portal,
     RunJobs,
     Webhook,
+    master_channel_of,
 )
 from tests.fake_daraz import ACCOUNT, FakeDaraz, cookie_editor_export
 from tests.fake_telegram import FakeTelegram, SentRequest
@@ -78,7 +79,7 @@ def preview_request(fake: FakeTelegram, operator: int) -> SentRequest:
         for r in fake.requests
         if r.method == "sendMessage"
         and r.delivered
-        and r.payload["chat_id"] == operator
+        and r.payload["chat_id"] == master_channel_of(operator)
         and r.payload.get("text") != "Converting…"
         and "callback_data" not in str(r.payload.get("reply_markup"))
     ]
@@ -153,10 +154,10 @@ async def test_the_forward_is_acknowledged_before_converting_and_replaced_by_the
         for r in fake_telegram.requests
         if r.method == "sendMessage" and r.payload.get("text") == "Converting…"
     ]
-    assert ack.payload["chat_id"] == operator
+    assert ack.payload["chat_id"] == master_channel_of(operator)
     assert ack.at < fake_daraz.calls[0].at
     # It makes way for the preview and its summary: only those stay in the chat.
-    assert (operator, ack.message_id) in fake_telegram.deleted
+    assert (master_channel_of(operator), ack.message_id) in fake_telegram.deleted
     [preview] = fake_telegram.posts("sendMessage")
     assert preview["text"] == "Deal: " + fake_daraz.made_for(ACCOUNT, FAN)
     assert lines(summary)[0] == "Daraz ×1 ✓"
@@ -250,8 +251,9 @@ async def test_operators_forwarding_the_same_product_each_get_their_own_affiliat
     assert [c.account for c in fake_daraz.calls] == [ACCOUNT, OTHER_ACCOUNT]
     previews = {p["chat_id"]: p["text"] for p in fake_telegram.posts("sendMessage")}
     assert previews == {
-        OPERATOR_TELEGRAM_ID: "Deal: " + fake_daraz.made_for(ACCOUNT, FAN),
-        OTHER_OPERATOR_TELEGRAM_ID: "Deal: " + fake_daraz.made_for(OTHER_ACCOUNT, FAN),
+        master_channel_of(OPERATOR_TELEGRAM_ID): "Deal: " + fake_daraz.made_for(ACCOUNT, FAN),
+        master_channel_of(OTHER_OPERATOR_TELEGRAM_ID): "Deal: "
+        + fake_daraz.made_for(OTHER_ACCOUNT, FAN),
     }
 
 

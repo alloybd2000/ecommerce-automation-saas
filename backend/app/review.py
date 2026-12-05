@@ -1,6 +1,7 @@
 """Review where a draft is posted (the operator's master channel; the operator chat for
-drafts recorded without one): the summary message under each post, its buttons, and what
-pressing them does."""
+drafts shown there before master channels): the summary message under each post, its
+buttons, and what pressing them does. A draft that can't be posted, because the operator
+has no usable master channel, is held (app.master_channel)."""
 
 import logging
 import uuid
@@ -12,7 +13,7 @@ import procrastinate
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import drafts, publishing, publishing_settings
+from app import drafts, master_channel, publishing, publishing_settings
 from app.config import Settings
 from app.identity import resolve_operator
 from app.jobs import Jobs, tasks
@@ -128,21 +129,36 @@ async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> 
 async def _acknowledge(
     sessionmaker: async_sessionmaker[AsyncSession], telegram: TelegramClient, draft_id: uuid.UUID
 ) -> bool:
-    """Tell the operator the draft is being worked on: a "Converting…" message the first
-    time, or the summary saying so (without its buttons) on a retry. False when the draft
-    is not waiting for that."""
+    """Show that the draft is being worked on: a "Converting…" message in the master
+    channel the first time (the draft is reviewed there from then on), or the summary
+    saying so (without its buttons) on a retry. Without a usable master channel nothing is
+    shown: the draft is held once it is converted. False when the draft is not waiting
+    for that."""
     async with sessionmaker() as db:
         draft = await db.get(Draft, draft_id, with_for_update=True)
         if draft is None or draft.status != drafts.DraftStatus.CONVERTING:
             return False
         if draft.summary_message_id is not None:
+            assert draft.review_chat_id is not None
             with telegram_tasks.permanent_errors_ignored("summary not edited"):
                 await telegram.edit_message_text(
                     draft.review_chat_id, draft.summary_message_id, CONVERTING
                 )
         elif not draft.preview_message_ids and draft.ack_message_id is None:
-            sent = await telegram.send_message(draft.review_chat_id, CONVERTING)
-            draft.ack_message_id = int(sent["message_id"])
+            chat_id = draft.review_chat_id or await master_channel.usable_chat_id(db, draft.user_id)
+            if chat_id is None:
+                return True
+            try:
+                sent = await telegram.send_message(chat_id, CONVERTING)
+            except TelegramError as error:
+                if chat_id == draft.operator_chat_id or not await master_channel.record_refusal(
+                    db, draft.user_id, chat_id, error
+                ):
+                    raise
+                logger.info("master channel refused the acknowledgement: %s", error.description)
+            else:
+                draft.review_chat_id = chat_id
+                draft.ack_message_id = int(sent["message_id"])
             await db.commit()
         return True
 
@@ -156,61 +172,112 @@ async def _show_for_review(
     *,
     limit_window: timedelta,
 ) -> None:
-    """Show the converted draft: its preview, then the summary with the review buttons,
-    and the draft is ready. Each step is recorded once done, so a retry of the job does
-    not repeat it. A clean draft in auto mode publishes at once instead: the publisher
-    shows it (`publishing.post_auto_published`)."""
+    """Show the converted draft in the operator's master channel: its post, then the
+    summary with the review buttons, and the draft is ready. Each step is recorded once
+    done, so a retry of the job does not repeat it. A clean draft in auto mode publishes
+    at once instead: the publisher shows it (`publishing.post_auto_published`). Without a
+    usable master channel, or if it refuses the post because the bot can't post there,
+    the draft is held."""
     async with sessionmaker() as session:
         draft = await session.get(Draft, draft_id, with_for_update=True)
         if draft is None or draft.status != drafts.DraftStatus.CONVERTING:
             return
+        user_id, operator_chat_id = draft.user_id, draft.operator_chat_id
+        if draft.review_chat_id is None:
+            draft.review_chat_id = await master_channel.usable_chat_id(session, user_id)
         chat_id = draft.review_chat_id
-        with log_context(operator_id=draft.user_id):
-            links = await link_results(session, draft.id)
-            content = converted_content(draft, links)
-            failed = has_failed_links(links)
-            if await _auto_publish(
-                session, telegram, jobs, draft, content, failed=failed, limit_window=limit_window
-            ):
+        with log_context(operator_id=user_id):
+            if chat_id is None:
+                await _hold(session, jobs, draft)
                 return
-            if not draft.preview_message_ids:
-                draft.preview_message_ids = await drafts.send_post(telegram, chat_id, content)
-                draft.publishable_content = content.to_json()
-                await session.commit()
-                logger.info("preview sent")
-                # The commit released the row lock; take it again for the next step.
-                await session.refresh(draft, with_for_update=True)
-            elif draft.publishable_content != content.to_json():
-                with telegram_tasks.permanent_errors_ignored("preview not edited"):
-                    await drafts.edit_post(telegram, chat_id, draft.preview_message_ids, content)
-                draft.publishable_content = content.to_json()
-                await session.commit()
-                logger.info("preview updated")
-                await session.refresh(draft, with_for_update=True)
-            lines = [
-                *([draft.review_note] if draft.review_note else []),
-                *await _picked_up_from(session, draft),
-                *link_summary(links, adapters),
-            ]
-            if draft.summary_message_id is not None and not await _edit_summary(
-                telegram, draft, lines, failed_links=failed
-            ):
-                draft.summary_message_id = None
-            if draft.summary_message_id is None:
-                draft.summary_message_id = await send_summary(
-                    telegram, chat_id, draft.id, lines, failed_links=failed
+            try:
+                await _show(
+                    session, telegram, jobs, draft, chat_id, adapters, limit_window=limit_window
                 )
-                await session.commit()
-                await session.refresh(draft, with_for_update=True)
-            if draft.ack_message_id is not None:
-                # The preview and summary take the acknowledgement's place.
-                with telegram_tasks.permanent_errors_ignored("acknowledgement not deleted"):
-                    await telegram.delete_message(chat_id, draft.ack_message_id)
-                draft.ack_message_id = None
-            draft.status = drafts.DraftStatus.READY
-            await session.commit()
-            with log_context(failed_links=failed):
-                logger.info("review summary sent")
+            except TelegramError as error:
+                await session.rollback()
+                if chat_id == operator_chat_id or not await master_channel.record_refusal(
+                    session, user_id, chat_id, error
+                ):
+                    raise
+                held = await session.get(Draft, draft_id, with_for_update=True)
+                if held is None or held.status != drafts.DraftStatus.CONVERTING:
+                    await session.commit()
+                    return
+                logger.info("master channel refused the draft: %s", error.description)
+                await _hold(session, jobs, held)
+
+
+async def _hold(session: AsyncSession, jobs: Jobs, draft: Draft) -> None:
+    """Keep the converted draft until the operator has a usable master channel, with
+    nothing of it shown, and tell them (once per outage). Commits."""
+    draft.status = drafts.DraftStatus.HELD
+    draft.review_chat_id = None
+    draft.preview_message_ids = []
+    draft.summary_message_id = None
+    draft.ack_message_id = None
+    user_id = draft.user_id
+    await session.commit()
+    logger.info("draft held: no usable master channel")
+    await master_channel.alert_once(session, jobs, user_id)
+
+
+async def _show(
+    session: AsyncSession,
+    telegram: TelegramClient,
+    jobs: Jobs,
+    draft: Draft,
+    chat_id: int,
+    adapters: Sequence[MerchantAdapter],
+    *,
+    limit_window: timedelta,
+) -> None:
+    """The body of `_show_for_review`, for a draft with a chat to be shown in."""
+    links = await link_results(session, draft.id)
+    content = converted_content(draft, links)
+    failed = has_failed_links(links)
+    if await _auto_publish(
+        session, telegram, jobs, draft, content, failed=failed, limit_window=limit_window
+    ):
+        return
+    if not draft.preview_message_ids:
+        draft.preview_message_ids = await drafts.send_post(telegram, chat_id, content)
+        draft.publishable_content = content.to_json()
+        await session.commit()
+        logger.info("preview sent")
+        # The commit released the row lock; take it again for the next step.
+        await session.refresh(draft, with_for_update=True)
+    elif draft.publishable_content != content.to_json():
+        with telegram_tasks.permanent_errors_ignored("preview not edited"):
+            await drafts.edit_post(telegram, chat_id, draft.preview_message_ids, content)
+        draft.publishable_content = content.to_json()
+        await session.commit()
+        logger.info("preview updated")
+        await session.refresh(draft, with_for_update=True)
+    lines = [
+        *([draft.review_note] if draft.review_note else []),
+        *await _picked_up_from(session, draft),
+        *link_summary(links, adapters),
+    ]
+    if draft.summary_message_id is not None and not await _edit_summary(
+        telegram, draft, lines, failed_links=failed
+    ):
+        draft.summary_message_id = None
+    if draft.summary_message_id is None:
+        draft.summary_message_id = await send_summary(
+            telegram, chat_id, draft.id, lines, failed_links=failed
+        )
+        await session.commit()
+        await session.refresh(draft, with_for_update=True)
+    if draft.ack_message_id is not None:
+        # The preview and summary take the acknowledgement's place.
+        with telegram_tasks.permanent_errors_ignored("acknowledgement not deleted"):
+            await telegram.delete_message(chat_id, draft.ack_message_id)
+        draft.ack_message_id = None
+    draft.status = drafts.DraftStatus.READY
+    await session.commit()
+    with log_context(failed_links=failed):
+        logger.info("review summary sent")
 
 
 async def _auto_publish(
@@ -262,6 +329,7 @@ async def _auto_publish(
     if draft.ack_message_id is not None:
         # The publisher shows the draft from here on: its post and result line in the
         # master channel, or a result line alone for a draft recorded without one.
+        assert draft.review_chat_id is not None
         with telegram_tasks.permanent_errors_ignored("acknowledgement not deleted"):
             await telegram.delete_message(draft.review_chat_id, draft.ack_message_id)
         draft.ack_message_id = None
@@ -294,7 +362,7 @@ async def _edit_summary(
 ) -> bool:
     """Show the result in the existing summary; False if Telegram refuses for good (the
     operator deleted it), so a new one is sent."""
-    assert draft.summary_message_id is not None
+    assert draft.summary_message_id is not None and draft.review_chat_id is not None
     try:
         await telegram.edit_message_text(
             draft.review_chat_id,
@@ -374,7 +442,7 @@ async def _act(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> str:
         chat_id, summary_message_id = draft.review_chat_id, draft.summary_message_id
         await db.delete(draft)
         await db.commit()
-        if summary_message_id is not None:
+        if summary_message_id is not None and chat_id is not None:
             await jobs.defer_edit_message(chat_id, summary_message_id, REJECTED_SUMMARY)
         with log_context(status=drafts.DraftStatus.REJECTED):
             logger.info("draft finished")

@@ -234,25 +234,3 @@ async def test_when_the_master_channel_refuses_the_post_publishing_goes_on_and_t
     assert result["text"].endswith(" from Deals BD → 3/3 channels")
     assert edits_in_master_channel(fake_telegram) == []
     assert messages_in(fake_telegram, OPERATOR_TELEGRAM_ID) == []
-
-
-async def test_without_a_master_channel_the_result_line_still_goes_to_the_operator_chat(
-    log_in: LogIn,
-    fake_mtproto: FakeMtproto,
-    fake_telegram: FakeTelegram,
-    fake_daraz: FakeDaraz,
-    send_update: Webhook,
-    run_jobs: RunJobs,
-) -> None:
-    # Until drafts are held instead (master channel ticket 05).
-    await auto_listening(log_in, fake_mtproto, fake_telegram, fake_daraz)
-
-    await fake_mtproto.post(DEALS_BD, daraz_post())
-    await deliver(fake_mtproto, send_update, run_jobs)
-
-    [line] = [
-        p["text"]
-        for p in fake_telegram.posts("sendMessage")
-        if p["chat_id"] == OPERATOR_TELEGRAM_ID
-    ]
-    assert line.endswith(" from Deals BD → 3/3 channels")

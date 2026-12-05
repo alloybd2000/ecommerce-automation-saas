@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from app.jobs import MAX_RETRIES
-from tests.conftest import LogIn, Portal, RunJobs, Webhook
+from tests.conftest import LogIn, Portal, RunJobs, Webhook, master_channel_of
 from tests.fake_telegram import FakeTelegram
 from tests.review_helpers import (
     CHANNELS,
@@ -112,7 +112,7 @@ async def test_an_album_becomes_one_draft_published_as_one_media_group_per_chann
     await press(send_update, summary, "Publish now", presser=operator)
     await run_jobs()
 
-    assert previews == [{"chat_id": operator, "media": ALBUM_MEDIA}]
+    assert previews == [{"chat_id": master_channel_of(operator), "media": ALBUM_MEDIA}]
     assert channel_posts(fake_telegram, "sendMediaGroup") == [
         {"chat_id": chat_id, "media": ALBUM_MEDIA} for chat_id in CHANNELS
     ]
@@ -134,7 +134,7 @@ async def test_an_album_may_mix_photos_and_videos(
 
     assert fake_telegram.posts("sendMediaGroup") == [
         {
-            "chat_id": operator,
+            "chat_id": master_channel_of(operator),
             "media": [
                 {"type": "photo", "media": "p1", "caption": "Mixed"},
                 {"type": "video", "media": "v1"},
@@ -274,7 +274,9 @@ async def test_a_redelivered_album_part_is_not_added_twice(
         await send_update(update)
     await run_jobs()
 
-    assert fake_telegram.posts("sendMediaGroup") == [{"chat_id": operator, "media": ALBUM_MEDIA}]
+    assert fake_telegram.posts("sendMediaGroup") == [
+        {"chat_id": master_channel_of(operator), "media": ALBUM_MEDIA}
+    ]
 
 
 async def test_album_parts_arriving_at_the_same_time_make_one_draft(
@@ -285,7 +287,9 @@ async def test_album_parts_arriving_at_the_same_time_make_one_draft(
     await asyncio.gather(*(send_update(u) for u in album(operator, ["p1", "p2", "p3"])))
     await run_jobs()
 
-    assert fake_telegram.posts("sendMediaGroup") == [{"chat_id": operator, "media": ALBUM_MEDIA}]
+    assert fake_telegram.posts("sendMediaGroup") == [
+        {"chat_id": master_channel_of(operator), "media": ALBUM_MEDIA}
+    ]
     assert len(fake_telegram.review_summaries()) == 1
 
 

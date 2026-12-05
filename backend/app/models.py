@@ -33,6 +33,9 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     display_name: Mapped[str] = mapped_column(String(200))
     timezone: Mapped[str] = mapped_column(String(64), server_default="Asia/Dhaka")
+    # When the operator was told that drafts are held because they have no usable master
+    # channel: one alert per outage. Null while it works (app.master_channel).
+    master_channel_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -90,10 +93,10 @@ class Draft(Base):
     )
     # The operator's private chat with the bot: where alerts about the draft go.
     operator_chat_id: Mapped[int] = mapped_column(BigInteger)
-    # The chat the draft's post and review summary are in, fixed when it is recorded: the
-    # operator's master channel (ADR-0006), or the operator chat if they had none then.
-    # That fallback is not in the ADR: it goes when such drafts are held instead.
-    review_chat_id: Mapped[int] = mapped_column(BigInteger)
+    # The chat the draft's post and review summary are in: the operator's master channel
+    # as it was when the draft was first posted (ADR-0006). Null until then, and while
+    # the draft is held. The operator chat for drafts shown there before master channels.
+    review_chat_id: Mapped[int | None] = mapped_column(BigInteger)
     # ForwardedContent.to_json() (app/telegram/updates.py)
     forwarded_content: Mapped[dict[str, Any]] = mapped_column(JSONB)
     # The post once its links are processed, with merchant links still as forwarded (same

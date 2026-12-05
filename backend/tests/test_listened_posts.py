@@ -15,6 +15,7 @@ from tests.conftest import (
     Portal,
     RunJobs,
     Webhook,
+    master_channel_of,
 )
 from tests.fake_mtproto import FakeMtproto, FakePost
 from tests.fake_telegram import FakeTelegram, SentRequest
@@ -97,11 +98,11 @@ async def test_a_daraz_post_in_a_listened_channel_becomes_a_draft_from_that_chan
 
     assert forward.to == "helper_test_bot"
     [summary] = fake_telegram.review_summaries()
-    # The preview and review go to the operator's own chat with the bot.
-    assert summary.payload["chat_id"] == OPERATOR_TELEGRAM_ID
+    # The post and review go to the operator's master channel.
+    assert summary.payload["chat_id"] == master_channel_of(OPERATOR_TELEGRAM_ID)
     assert "From Deals BD" in summary.payload["text"]
     previews = [p for p in fake_telegram.posts("sendMessage") if PRODUCT in (p.get("text") or "")]
-    assert previews and previews[0]["chat_id"] == OPERATOR_TELEGRAM_ID
+    assert previews and previews[0]["chat_id"] == master_channel_of(OPERATOR_TELEGRAM_ID)
     # The listener's forward is gone from its chat with the bot.
     assert fake_mtproto.deleted_own == [("helper_test_bot", forward.forwarded_ids[0])]
     assert (await operator.listener())["last_post_at"]
@@ -229,7 +230,7 @@ async def test_with_their_own_account_listening_a_hand_forward_is_still_manual(
     await send_update(forwarded_post(OPERATOR_TELEGRAM_ID, text=f"By hand {PRODUCT}"))
     await run_jobs()
 
-    listened, by_hand = summaries_to(fake_telegram, OPERATOR_TELEGRAM_ID)
+    listened, by_hand = summaries_to(fake_telegram, master_channel_of(OPERATOR_TELEGRAM_ID))
     assert "From Deals BD" in listened.payload["text"]
     assert "From " not in by_hand.payload["text"]
 
@@ -253,8 +254,8 @@ async def test_another_operators_listener_never_makes_drafts_for_this_operator(
     await fake_mtproto.post(DEALS_BD, daraz_post())
     await deliver(fake_mtproto, send_update, run_jobs)
 
-    assert summaries_to(fake_telegram, OPERATOR_TELEGRAM_ID) == []
-    assert len(summaries_to(fake_telegram, OTHER_OPERATOR_TELEGRAM_ID)) == 1
+    assert summaries_to(fake_telegram, master_channel_of(OPERATOR_TELEGRAM_ID)) == []
+    assert len(summaries_to(fake_telegram, master_channel_of(OTHER_OPERATOR_TELEGRAM_ID))) == 1
 
 
 async def test_two_operators_listening_to_one_channel_each_get_a_draft(
@@ -277,8 +278,8 @@ async def test_two_operators_listening_to_one_channel_each_get_a_draft(
     await deliver(fake_mtproto, send_update, run_jobs)
 
     assert len(fake_mtproto.forwards) == 2
-    assert len(summaries_to(fake_telegram, OPERATOR_TELEGRAM_ID)) == 1
-    assert len(summaries_to(fake_telegram, OTHER_OPERATOR_TELEGRAM_ID)) == 1
+    assert len(summaries_to(fake_telegram, master_channel_of(OPERATOR_TELEGRAM_ID))) == 1
+    assert len(summaries_to(fake_telegram, master_channel_of(OTHER_OPERATOR_TELEGRAM_ID))) == 1
 
 
 async def test_switching_a_channel_off_stops_its_posts(
@@ -360,7 +361,7 @@ async def test_forwarding_the_same_post_by_hand_later_is_still_manual(
     )
     await run_jobs()
 
-    listened, by_hand = summaries_to(fake_telegram, OPERATOR_TELEGRAM_ID)
+    listened, by_hand = summaries_to(fake_telegram, master_channel_of(OPERATOR_TELEGRAM_ID))
     assert "From Deals BD" in listened.payload["text"]
     assert "From " not in by_hand.payload["text"]
 

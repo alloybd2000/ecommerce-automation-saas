@@ -16,6 +16,7 @@ An operator. Every operator-owned table references this row by `user_id`.
 | `id` | uuid | PK | The operator's ID |
 | `display_name` | varchar(200) | | Name from their Telegram profile |
 | `timezone` | varchar(64) | default `Asia/Dhaka` | The operator's time zone |
+| `master_channel_alerted_at` | timestamptz | null | When the operator was told that drafts are held because they have no usable master channel: one alert per outage. Null while it works (`backend/app/master_channel.py` `alert_once`, `release_held`) |
 | `created_at` | timestamptz | default now | When the operator first logged in |
 
 ## Relationships

@@ -12,6 +12,7 @@ import respx
 from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
+from sqlalchemy import text
 
 from app.config import Settings, libpq_url, sqlalchemy_url
 from app.identity import allowlist_telegram_user, remove_from_allowlist
@@ -210,7 +211,8 @@ def portal_login(client: httpx.AsyncClient) -> PortalLogin:
 
 
 async def become_operator(app: FastAPI, telegram_user_id: int = OPERATOR_TELEGRAM_ID) -> None:
-    """How a real operator starts: the owner allowlists them, then they log in to the portal."""
+    """How a real operator starts: the owner allowlists them, they log in to the portal,
+    and they set their master channel."""
     async with app.state.sessionmaker() as session:
         await allowlist_telegram_user(session, telegram_user_id)
     transport = httpx.ASGITransport(app=app)
@@ -219,11 +221,13 @@ async def become_operator(app: FastAPI, telegram_user_id: int = OPERATOR_TELEGRA
             "/api/auth/telegram", json=signed_login(telegram_user_id, bot_token=BOT_TOKEN)
         )
         response.raise_for_status()
+    await give_master_channel(app, telegram_user_id)
 
 
 @pytest.fixture
 async def operator(app: FastAPI) -> int:
-    """An operator who has logged in to the portal once. Returns their Telegram ID."""
+    """An operator who has logged in to the portal once and has a master channel. Returns
+    their Telegram ID."""
     await become_operator(app)
     return OPERATOR_TELEGRAM_ID
 
@@ -335,10 +339,35 @@ class Portal:
 LogIn = Callable[[int], Awaitable[Portal]]
 
 
+def master_channel_of(telegram_user_id: int) -> int:
+    """The chat ID of the master channel `log_in` gives an operator."""
+    return -1001900000000 - telegram_user_id
+
+
+async def give_master_channel(app: FastAPI, telegram_user_id: int) -> None:
+    """Give a logged-in operator a working master channel (`master_channel_of`), as if
+    they had registered it in the portal: where their drafts are posted and reviewed."""
+    async with app.state.sessionmaker() as db:
+        await db.execute(
+            text(
+                "INSERT INTO master_channels "
+                "(id, user_id, chat_id, title, status, last_checked_at) "
+                "SELECT gen_random_uuid(), user_id, :chat_id, 'Deals Staging', 'ok', now() "
+                "FROM login_identities WHERE provider_user_id = :telegram_id"
+            ),
+            {"chat_id": master_channel_of(telegram_user_id), "telegram_id": str(telegram_user_id)},
+        )
+        await db.commit()
+
+
 @pytest.fixture
-async def log_in(app: FastAPI) -> AsyncIterator[LogIn]:
+async def log_in(app: FastAPI, request: pytest.FixtureRequest) -> AsyncIterator[LogIn]:
     """Allowlist a Telegram user and log them in to the portal in their own browser.
-    Log each user in once per test: a second login in the same second is a replay."""
+    Log each user in once per test: a second login in the same second is a replay.
+
+    The operator gets a working master channel (`master_channel_of`), as every operator
+    who reviews drafts has, unless the test is marked `without_master_channel`."""
+    with_master_channel = request.node.get_closest_marker("without_master_channel") is None
     async with AsyncExitStack() as stack:
 
         async def _log_in(telegram_user_id: int) -> Portal:
@@ -356,6 +385,8 @@ async def log_in(app: FastAPI) -> AsyncIterator[LogIn]:
                 ),
             )
             login.raise_for_status()
+            if with_master_channel:
+                await give_master_channel(app, telegram_user_id)
             return Portal(http, login.json()["csrf_token"], telegram_user_id)
 
         yield _log_in

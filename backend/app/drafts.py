@@ -9,7 +9,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Draft, MasterChannel, TelegramUpdate
+from app.models import Draft, TelegramUpdate
 from app.publishing_settings import ApprovalMode
 from app.telegram.client import TelegramClient
 from app.telegram.updates import ForwardedContent
@@ -21,6 +21,8 @@ class DraftStatus(StrEnum):
     # An album whose parts are still arriving.
     COLLECTING = "collecting"
     CONVERTING = "converting"
+    # Converted, but not posted: the operator has no usable master channel (ADR-0006).
+    HELD = "held"
     READY = "ready"
     PUBLISHING = "publishing"
     # Final states, logged as the draft is deleted.
@@ -57,16 +59,6 @@ async def _link_update(session: AsyncSession, update_id: int, draft_id: uuid.UUI
     )
 
 
-async def _review_chat_id(session: AsyncSession, user_id: uuid.UUID, operator_chat_id: int) -> int:
-    """The chat a new draft is posted and reviewed in: the operator's master channel, or
-    the operator chat while they have none (until drafts are held instead: ADR-0006 has no
-    operator-chat review)."""
-    master_chat_id = await session.scalar(
-        select(MasterChannel.chat_id).where(MasterChannel.user_id == user_id)
-    )
-    return master_chat_id if master_chat_id is not None else operator_chat_id
-
-
 async def record_forward(
     session: AsyncSession,
     *,
@@ -97,7 +89,6 @@ async def record_forward(
     draft = Draft(
         user_id=user_id,
         operator_chat_id=operator_chat_id,
-        review_chat_id=await _review_chat_id(session, user_id, operator_chat_id),
         forwarded_content=content.to_json(),
         status=DraftStatus.CONVERTING,
         listened_channel_id=listened_channel_id,
@@ -142,7 +133,6 @@ async def record_album_part(
             id=uuid.uuid4(),
             user_id=user_id,
             operator_chat_id=operator_chat_id,
-            review_chat_id=await _review_chat_id(session, user_id, operator_chat_id),
             forwarded_content={},
             status=DraftStatus.COLLECTING,
             media_group_id=media_group_id,

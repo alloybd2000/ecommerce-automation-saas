@@ -37,6 +37,7 @@ function channelName(master: Master): string {
 export function MasterChannel({ csrfToken }: { csrfToken: string }) {
   // undefined: not loaded yet; null: none set.
   const [master, setMaster] = useState<Master | null | undefined>(undefined);
+  const [held, setHeld] = useState(0);
   const [typed, setTyped] = useState("");
   const [replacing, setReplacing] = useState(false);
   const [busy, setBusy] = useState<"set" | "verify" | "remove" | null>(null);
@@ -46,7 +47,10 @@ export function MasterChannel({ csrfToken }: { csrfToken: string }) {
   useEffect(() => {
     api
       .masterChannel()
-      .then(({ master_channel }) => setMaster(master_channel))
+      .then(({ master_channel, held_drafts }) => {
+        setMaster(master_channel);
+        setHeld(held_drafts);
+      })
       .catch((e) => {
         setLoadFailed(true);
         setError(errorMessage(e));
@@ -69,7 +73,9 @@ export function MasterChannel({ csrfToken }: { csrfToken: string }) {
     event.preventDefault();
     if (!typed.trim()) return;
     runAction("set", async () => {
-      setMaster((await api.setMasterChannel(csrfToken, typed)).master_channel);
+      const view = await api.setMasterChannel(csrfToken, typed);
+      setMaster(view.master_channel);
+      setHeld(view.held_drafts);
       setTyped("");
       setReplacing(false);
     });
@@ -77,7 +83,9 @@ export function MasterChannel({ csrfToken }: { csrfToken: string }) {
 
   const reverify = () =>
     runAction("verify", async () => {
-      setMaster((await api.reverifyMasterChannel(csrfToken)).master_channel);
+      const view = await api.reverifyMasterChannel(csrfToken);
+      setMaster(view.master_channel);
+      setHeld(view.held_drafts);
     });
 
   const remove = () =>
@@ -97,12 +105,24 @@ export function MasterChannel({ csrfToken }: { csrfToken: string }) {
         description={
           <>
             Your own private channel where the bot posts every draft, and where you review it before
-            it goes to your destination channels. Create a private channel, add the bot as an admin
+            it goes to your destination channels. Without it, drafts wait and nothing is published. Create a private channel, add the bot as an admin
             with <span className="font-medium text-fg-soft">Post messages</span>, then set it here by
             its chat ID or @username. It can't be one of your destination channels.
           </>
         }
       />
+
+      {held > 0 && (
+        <div className="border-t border-line px-5 py-3">
+          <Alert tone="warning">
+            {held} {held === 1 ? "draft is" : "drafts are"} waiting.{" "}
+            {master
+              ? "The bot can't post in your master channel: make it an admin there with Post messages, then re-verify."
+              : "Set your master channel and they will be posted there."}{" "}
+            Drafts older than your catch-up window are skipped.
+          </Alert>
+        </div>
+      )}
 
       {master === undefined ? (
         !loadFailed && <LoadingRow label="Loading master channel…" />

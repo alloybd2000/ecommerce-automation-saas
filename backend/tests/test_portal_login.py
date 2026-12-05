@@ -15,6 +15,7 @@ from tests.conftest import (
     PortalLogin,
     RunJobs,
     Webhook,
+    give_master_channel,
 )
 from tests.fake_telegram import FakeTelegram
 from tests.telegram_login import signed_login
@@ -173,6 +174,7 @@ async def test_login_sent_as_a_plain_form_is_refused(
 
 
 async def test_portal_login_links_the_operator_to_the_bot(
+    app: FastAPI,
     allowlist: Allowlist,
     portal_login: PortalLogin,
     send_update: Webhook,
@@ -184,6 +186,7 @@ async def test_portal_login_links_the_operator_to_the_bot(
     await send_update(forwarded_post(OPERATOR_TELEGRAM_ID, text="Before login"))
     await run_jobs()
     await portal_login(OPERATOR_TELEGRAM_ID)
+    await give_master_channel(app, OPERATOR_TELEGRAM_ID)
     await send_update(forwarded_post(OPERATOR_TELEGRAM_ID, text="After login"))
     await run_jobs()
 

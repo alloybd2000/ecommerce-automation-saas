@@ -4,7 +4,7 @@ import httpx
 
 from app.config import Settings
 from app.main import create_app
-from tests.conftest import OPERATOR_TELEGRAM_ID, WEBHOOK_SECRET, become_operator
+from tests.conftest import OPERATOR_TELEGRAM_ID, WEBHOOK_SECRET, become_operator, master_channel_of
 from tests.fake_telegram import FakeTelegram
 from tests.updates import forwarded_post
 
@@ -33,4 +33,6 @@ async def test_forward_queued_before_a_restart_is_previewed_after_it(
             await fake_telegram.wait_for("sendMessage")
     previews = fake_telegram.posts("sendMessage")
 
-    assert previews == [{"chat_id": OPERATOR_TELEGRAM_ID, "text": "Deal before restart"}]
+    assert previews == [
+        {"chat_id": master_channel_of(OPERATOR_TELEGRAM_ID), "text": "Deal before restart"}
+    ]

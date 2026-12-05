@@ -22,7 +22,7 @@ import procrastinate
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import channels, drafts
+from app import channels, drafts, master_channel
 from app.channels import ChannelStatus
 from app.config import Settings
 from app.drafts import DraftStatus
@@ -197,10 +197,12 @@ class _Publisher:
             ):
                 return
             content = _publishable(draft)
-            with telegram_tasks.permanent_errors_ignored("auto-published post not shown"):
+            chat_id, user_id = draft.review_chat_id, draft.user_id
+            assert chat_id is not None
+            try:
                 if not draft.preview_message_ids:
                     draft.preview_message_ids = await drafts.send_post(
-                        self.telegram, draft.review_chat_id, content
+                        self.telegram, chat_id, content
                     )
                     await db.commit()
                     await db.refresh(draft, with_for_update=True)
@@ -208,10 +210,19 @@ class _Publisher:
                     select(func.count()).where(Delivery.draft_id == self.draft_id)
                 )
                 sent = await self.telegram.send_message(
-                    draft.review_chat_id, _progress(total or 0), link_preview=False
+                    chat_id, _progress(total or 0), link_preview=False
                 )
                 draft.summary_message_id = int(sent["message_id"])
                 await db.commit()
+            except TelegramError as error:
+                if error.is_transient:
+                    raise
+                logger.info("auto-published post not shown: %s", error.description)
+                await db.rollback()
+                # The bot can't post there any more: this draft is on its way out, the
+                # next ones are held, and the operator is told.
+                if await master_channel.record_refusal(db, user_id, chat_id, error):
+                    await master_channel.alert_once(db, self.jobs, user_id)
 
     async def show_progress(self) -> None:
         """Replace the review buttons with "Publishing…" in the summary. Best effort: it
@@ -221,6 +232,7 @@ class _Publisher:
             if draft is None or draft.summary_message_id is None:
                 return
             total = await db.scalar(select(func.count()).where(Delivery.draft_id == self.draft_id))
+        assert draft.review_chat_id is not None
         try:
             await self.telegram.edit_message_text(
                 draft.review_chat_id, draft.summary_message_id, _progress(total or 0)
@@ -359,7 +371,7 @@ class _Publisher:
             if draft.auto_published_from is not None:
                 # Auto-published, never shown: the operator gets the result now.
                 await self._report_auto_published(draft, outcome, results)
-            elif draft.summary_message_id is not None:
+            elif draft.summary_message_id is not None and draft.review_chat_id is not None:
                 # Queued before the draft goes, and retried on its own: showing the
                 # result never holds up deleting the draft.
                 await self.jobs.defer_edit_message(
@@ -390,12 +402,13 @@ class _Publisher:
             )
         else:
             text = _report(outcome, results)
-        if draft.summary_message_id is not None:
-            await self.jobs.defer_edit_message(draft.review_chat_id, draft.summary_message_id, text)
-        elif _in_master_channel(draft):
+        chat_id = draft.review_chat_id
+        if draft.summary_message_id is not None and chat_id is not None:
+            await self.jobs.defer_edit_message(chat_id, draft.summary_message_id, text)
+        elif chat_id is not None and _in_master_channel(draft):
             await self.jobs.defer_auto_result(
                 draft.id,
-                draft.review_chat_id,
+                chat_id,
                 text,
                 content=None if draft.preview_message_ids else content.to_json(),
             )
@@ -438,9 +451,9 @@ class _Publisher:
 
 
 def _in_master_channel(draft: Draft) -> bool:
-    """The draft is shown in the operator's master channel (not one recorded without a
-    master channel, whose review chat is the operator chat)."""
-    return draft.review_chat_id != draft.operator_chat_id
+    """The draft is shown in the operator's master channel (not one from before master
+    channels, whose review chat is the operator chat)."""
+    return draft.review_chat_id is not None and draft.review_chat_id != draft.operator_chat_id
 
 
 def _publishable(draft: Draft) -> ForwardedContent:

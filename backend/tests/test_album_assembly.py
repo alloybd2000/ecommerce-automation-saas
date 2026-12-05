@@ -4,9 +4,17 @@ part, and at most 10 s after the first. The windows are shortened here."""
 import asyncio
 
 import pytest
+from fastapi import FastAPI
 
 from app.config import Settings
-from tests.conftest import OPERATOR_TELEGRAM_ID, Allowlist, PortalLogin, RunJobs, Webhook
+from tests.conftest import (
+    OPERATOR_TELEGRAM_ID,
+    Allowlist,
+    PortalLogin,
+    RunJobs,
+    Webhook,
+    give_master_channel,
+)
 from tests.fake_telegram import FakeTelegram
 from tests.updates import forwarded_post
 
@@ -22,9 +30,10 @@ def settings(settings: Settings) -> Settings:
 
 
 @pytest.fixture
-async def operator(allowlist: Allowlist, portal_login: PortalLogin) -> int:
+async def operator(app: FastAPI, allowlist: Allowlist, portal_login: PortalLogin) -> int:
     await allowlist(OPERATOR_TELEGRAM_ID)
     (await portal_login(OPERATOR_TELEGRAM_ID)).raise_for_status()
+    await give_master_channel(app, OPERATOR_TELEGRAM_ID)
     return OPERATOR_TELEGRAM_ID
 
 

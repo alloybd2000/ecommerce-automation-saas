@@ -13,6 +13,7 @@ from tests.conftest import (
     Portal,
     RunJobs,
     Webhook,
+    master_channel_of,
 )
 from tests.fake_daraz import FakeDaraz
 from tests.fake_mtproto import FakeMtproto
@@ -65,11 +66,19 @@ def published_to(fake: FakeTelegram) -> list[int]:
     return [p["chat_id"] for p in fake.posts("sendMessage") if p["chat_id"] in DESTINATIONS]
 
 
-def to_operator(fake: FakeTelegram) -> list[dict[str, Any]]:
-    return [p for p in fake.posts("sendMessage") if p["chat_id"] == OPERATOR_TELEGRAM_ID]
+def in_master_channel(fake: FakeTelegram) -> list[dict[str, Any]]:
+    """What the bot posted in the operator's master channel and left there."""
+    master = master_channel_of(OPERATOR_TELEGRAM_ID)
+    return [p for p in fake.posts("sendMessage") if p["chat_id"] == master]
 
 
-async def test_a_clean_draft_from_an_auto_channel_publishes_with_only_a_result_line(
+def results(fake: FakeTelegram) -> list[str]:
+    """What the line under an auto-published post was changed to."""
+    master = master_channel_of(OPERATOR_TELEGRAM_ID)
+    return [p["text"] for p in fake.calls("editMessageText") if p["chat_id"] == master]
+
+
+async def test_a_clean_draft_from_an_auto_channel_publishes_with_a_result_line_and_no_buttons(
     log_in: LogIn,
     fake_mtproto: FakeMtproto,
     fake_telegram: FakeTelegram,
@@ -84,7 +93,7 @@ async def test_a_clean_draft_from_an_auto_channel_publishes_with_only_a_result_l
 
     assert sorted(published_to(fake_telegram)) == sorted(DESTINATIONS)
     assert fake_telegram.review_summaries() == []
-    [line] = [p["text"] for p in to_operator(fake_telegram)]
+    [line] = results(fake_telegram)
     assert line.startswith("✅ Auto-published Air fryer deal ")
     assert line.endswith(" from Deals BD → 3/3 channels")
     first_line = line.removeprefix("✅ Auto-published ").removesuffix(
@@ -112,7 +121,7 @@ async def test_an_auto_draft_with_a_failed_link_goes_to_review(
     assert buttons(summary) == ["Retry", "Publish anyway", "Reject"]
 
 
-async def test_an_auto_draft_one_channel_refuses_shows_the_preview_and_result(
+async def test_an_auto_draft_one_channel_refuses_shows_the_full_result(
     log_in: LogIn,
     fake_mtproto: FakeMtproto,
     fake_telegram: FakeTelegram,
@@ -128,10 +137,10 @@ async def test_an_auto_draft_one_channel_refuses_shows_the_preview_and_result(
 
     assert len(published_to(fake_telegram)) == 2
     assert fake_telegram.review_summaries() == []
-    preview, result = to_operator(fake_telegram)
-    assert preview["text"].startswith("Air fryer deal ")
-    assert result["text"].startswith("Published to 2 of 3 channels\n✗ Outlet One (@outlet_one)")
-    assert "reply_markup" not in result
+    post, _ = in_master_channel(fake_telegram)
+    assert post["text"].startswith("Air fryer deal ")
+    [result] = results(fake_telegram)
+    assert result.startswith("Published to 2 of 3 channels\n✗ Outlet One (@outlet_one)")
 
 
 async def test_a_manual_channel_still_goes_to_review(
@@ -175,7 +184,7 @@ async def test_with_the_manual_forward_mode_on_auto_a_hand_forward_publishes(
     await run_jobs()
 
     assert sorted(published_to(fake_telegram)) == sorted(DESTINATIONS)
-    [line] = [p["text"] for p in to_operator(fake_telegram)]
+    [line] = results(fake_telegram)
     assert line.endswith(" from your forward → 3/3 channels")
 
 

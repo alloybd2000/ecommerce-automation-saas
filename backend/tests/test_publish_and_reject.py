@@ -18,6 +18,7 @@ from tests.conftest import (
     LogIn,
     RunJobs,
     Webhook,
+    master_channel_of,
 )
 from tests.fake_telegram import FakeTelegram, ProcessCrash
 from tests.review_helpers import (
@@ -43,9 +44,11 @@ async def test_the_preview_comes_with_publish_now_and_reject_buttons(
     await run_jobs()
 
     [summary] = fake_telegram.review_summaries()
-    assert summary.payload["chat_id"] == operator
+    assert summary.payload["chat_id"] == master_channel_of(operator)
     assert buttons(summary) == ["Publish now", "Reject"]
-    assert fake_telegram.posts("sendMessage") == [{"chat_id": operator, "text": "Deal!"}]
+    assert fake_telegram.posts("sendMessage") == [
+        {"chat_id": master_channel_of(operator), "text": "Deal!"}
+    ]
 
 
 async def test_publishing_a_photo_post_sends_it_once_to_every_channel(

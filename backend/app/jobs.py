@@ -185,6 +185,21 @@ class Jobs:
             user_id=str(user_id), merchant=merchant, skipped=skipped
         )
 
+    async def defer_master_channel_alert(self, user_id: uuid.UUID) -> None:
+        """Alert the operator that drafts are held for want of a usable master channel
+        (one waiting alert per operator; the caller sends one per outage)."""
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "master_channel_alert", queueing_lock=f"master_channel_alert:{user_id}"
+            ).defer_async(user_id=str(user_id))
+
+    async def defer_held_drafts_note(
+        self, user_id: uuid.UUID, *, skipped: int, window_minutes: int
+    ) -> None:
+        await self._app.configure_task("held_drafts_note").defer_async(
+            user_id=str(user_id), skipped=skipped, window_minutes=window_minutes
+        )
+
     async def defer_catch_up_note(
         self, user_id: uuid.UUID, *, skipped: int, offline_seconds: int, window_minutes: int
     ) -> None:
