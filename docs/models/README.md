@@ -13,7 +13,7 @@ Index of the 20 database models, all defined in `backend/app/models.py`. One fil
 | [Delivery](delivery.md) | `deliveries` | One attempt to publish one draft to one destination channel. |
 | [Draft](draft.md) | `drafts` | A forwarded or listened post waiting to be converted, reviewed and published. |
 | [LinkResultRow](link-result-row.md) | `link_results` | What the link pipeline made of one link in a draft: what it is, where it sits in the post, and its affiliate link or failure reason. |
-| [ListenedChannel](listened-channel.md) | `listened_channels` | A master channel or group the operator has chosen settings for: listening on or off, and its approval mode. |
+| [ListenedChannel](listened-channel.md) | `listened_channels` | A source channel or group the operator has chosen settings for: listening on or off, and its approval mode. |
 | [ListenerConnection](listener-connection.md) | `listener_connections` | An operator's listener connection: their own Telegram account, which the system uses to read listened channels and forward their posts to the bot. |
 | [ListenerLogin](listener-login.md) | `listener_logins` | A listener login the operator has started in the portal and not finished: Telegram sent a code, and may have asked for the 2FA password. |
 | [ListenerPickup](listener-pickup.md) | `listener_pickups` | A post the listener picked up in a listened channel and forwarded to the bot. |

@@ -88,7 +88,7 @@ sequenceDiagram
         Web-->>Jobs: Final URL, or an expansion error
     end
     Jobs->>DB: UPDATE drafts SET processed_content, INSERT link_results
-    Note over Jobs: Links back to the master channel are removed. Product links are pending.
+    Note over Jobs: Links back to the source channel are removed. Product links are pending.
 
     Note over Jobs,Daraz: Converter: pending links, in reading order
     loop Each pending link

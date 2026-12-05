@@ -1,5 +1,5 @@
 """Daraz link detection and cleaning (ticket 07): the review summary lists the Daraz links
-found in a forwarded post and its other links; links back to the master channel are
+found in a forwarded post and its other links; links back to the source channel are
 removed. The operator here has no Daraz connection, so Daraz links are not converted:
 they fail, and are shown with their clean URLs."""
 
@@ -80,7 +80,7 @@ async def test_daraz_links_in_text_behind_text_and_in_buttons_are_listed(
     }
 
 
-MASTER = {
+SOURCE = {
     "type": "channel",
     "chat": {
         "id": -1001234567890,
@@ -93,7 +93,7 @@ MASTER = {
 }
 
 
-async def test_links_and_mentions_of_the_master_channel_are_removed(
+async def test_links_and_mentions_of_the_source_channel_are_removed(
     log_in: LogIn, send_update: Webhook, run_jobs: Any, fake_telegram: FakeTelegram
 ) -> None:
     operator = (await operator_with_channels(log_in, fake_telegram)).telegram_user_id
@@ -121,7 +121,7 @@ async def test_links_and_mentions_of_the_master_channel_are_removed(
                 [{"text": "More deals", "url": "https://t.me/deals_master"}],
             ]
         },
-        forward_origin=MASTER,
+        forward_origin=SOURCE,
     )
 
     summary = await forward(send_update, run_jobs, fake_telegram, update)
@@ -146,7 +146,7 @@ async def test_links_and_mentions_of_the_master_channel_are_removed(
         "• daraz:210987654 ✗",
         "• daraz:210987654 ✗",
     ]
-    assert "Removed 5 links to the master channel." in summary_lines(summary)
+    assert "Removed 5 links to the source channel." in summary_lines(summary)
 
 
 async def test_other_links_are_kept_and_listed(
@@ -164,7 +164,7 @@ async def test_other_links_are_kept_and_listed(
         reply_markup={
             "inline_keyboard": [[{"text": "Friends", "url": "https://t.me/other_channel"}]]
         },
-        forward_origin=MASTER,
+        forward_origin=SOURCE,
     )
 
     summary = await forward(send_update, run_jobs, fake_telegram, update)
@@ -356,3 +356,20 @@ async def test_a_malformed_link_is_kept_as_an_other_link(
         "• http://[bad/x",
         "• http://exa mple.com/x",
     ]
+
+
+def test_a_draft_stored_before_the_rename_keeps_its_source_channel() -> None:
+    from app.telegram.updates import ForwardedContent, SourceChannel
+
+    stored = {
+        "text": "Deal",
+        "entities": [],
+        "media": [],
+        "buttons": [],
+        "master_channel": {"chat_id": -1001234567890, "username": "deals_master"},
+    }
+
+    content = ForwardedContent.from_json(stored)
+
+    assert content.source_channel == SourceChannel(-1001234567890, "deals_master")
+    assert "source_channel" in content.to_json()

@@ -43,7 +43,7 @@ export type ConnectionTest = {
   error: string | null;
 };
 
-/** The operator's listener connection: their Telegram account that reads master channels.
+/** The operator's listener connection: their Telegram account that reads source channels.
  * Status and account only; the session never comes back. */
 export type Listener = {
   status: ConnectionStatus;

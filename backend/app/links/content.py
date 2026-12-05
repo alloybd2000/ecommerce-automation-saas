@@ -209,7 +209,7 @@ def remove(content: ForwardedContent, locations: list[Location]) -> Removal:
         entities=entities,
         media=content.media,
         buttons=buttons,
-        master_channel=content.master_channel,
+        source_channel=content.source_channel,
     )
     return Removal(edited, tuple(deletions), moved_buttons)
 
@@ -269,5 +269,5 @@ def replace_urls(content: ForwardedContent, urls: list[tuple[Location, str]]) ->
             ]
             for r, row in enumerate(content.buttons)
         ],
-        master_channel=content.master_channel,
+        source_channel=content.source_channel,
     )

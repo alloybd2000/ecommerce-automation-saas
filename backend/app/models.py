@@ -354,7 +354,7 @@ class ListenerLogin(Base):
 
 
 class ListenedChannel(Base):
-    """A master channel (or group) the operator has chosen settings for: listening on or
+    """A source channel (or group) the operator has chosen settings for: listening on or
     off, and its approval mode. Rows exist only for chats the operator has set something
     on; the rest of the account's chats are listed live from Telegram and not stored."""
 

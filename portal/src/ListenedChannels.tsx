@@ -115,7 +115,7 @@ export function ListenedChannels({
         loading && <LoadingRow label="Reading this account's channels from Telegram…" />
       ) : channels.length === 0 ? (
         <p className="border-t border-line px-5 py-6 text-center text-sm text-fg-muted">
-          This account isn't in any channels or groups yet. Join your master channels in Telegram,
+          This account isn't in any channels or groups yet. Join your source channels in Telegram,
           then refresh.
         </p>
       ) : (

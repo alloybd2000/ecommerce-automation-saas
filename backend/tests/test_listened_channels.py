@@ -33,7 +33,7 @@ async def connected(
     return portal
 
 
-def master_channels(fake: FakeMtproto, phone: str = PHONE) -> None:
+def source_channels(fake: FakeMtproto, phone: str = PHONE) -> None:
     fake.join(phone, DEALS_BD, "Deals BD", username="dealsbd")
     fake.join(phone, GADGET_DEALS, "Gadget Deals")
     fake.join(phone, DEAL_HUNTERS_GROUP, "Deal Hunters", kind=ChatKind.GROUP)
@@ -56,7 +56,7 @@ async def test_lists_the_channels_and_groups_the_account_joined_all_off(
     log_in: LogIn, fake_mtproto: FakeMtproto
 ) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
 
     channels = by_id(await listed(operator))
 
@@ -80,7 +80,7 @@ async def test_a_chat_the_account_created_is_marked_owner_any_other_guest(
     log_in: LogIn, fake_mtproto: FakeMtproto
 ) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
     fake_mtproto.join(PHONE, MY_CHANNEL, "My Deals", owner=True)
     fake_mtproto.join(PHONE, -1001888888888, "My Group", kind=ChatKind.GROUP, owner=True)
 
@@ -97,7 +97,7 @@ async def test_switching_listening_on_and_off_is_kept(
     log_in: LogIn, fake_mtproto: FakeMtproto
 ) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
 
     on = await operator.set_listened_channel(DEALS_BD, listening=True)
     after_on = by_id(await listed(operator))
@@ -116,7 +116,7 @@ async def test_the_approval_mode_is_kept_and_defaults_to_manual(
     log_in: LogIn, fake_mtproto: FakeMtproto
 ) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
 
     auto = await operator.set_listened_channel(GADGET_DEALS, approval_mode="auto_when_clean")
     unknown = await operator.set_listened_channel(GADGET_DEALS, approval_mode="yolo")
@@ -134,7 +134,7 @@ async def test_own_destination_channels_are_not_offered(
     log_in: LogIn, fake_mtproto: FakeMtproto, fake_telegram: FakeTelegram
 ) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
     fake_mtproto.join(PHONE, MY_CHANNEL, "My Deals")
     fake_telegram.add_channel(MY_CHANNEL, title="My Deals", username="mydeals")
     fake_telegram.set_member(MY_CHANNEL, fake_telegram.bot_id, "administrator")
@@ -154,7 +154,7 @@ async def test_registering_a_listened_channel_as_a_destination_stops_listening_t
     log_in: LogIn, fake_mtproto: FakeMtproto, fake_telegram: FakeTelegram
 ) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
     fake_mtproto.join(PHONE, MY_CHANNEL, "My Deals")
     await operator.set_listened_channel(MY_CHANNEL, listening=True)
     fake_telegram.add_channel(MY_CHANNEL, title="My Deals", username="mydeals")
@@ -174,7 +174,7 @@ async def test_a_new_title_on_refresh_keeps_the_switch(
     log_in: LogIn, fake_mtproto: FakeMtproto
 ) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
     await operator.set_listened_channel(DEALS_BD, listening=True)
     fake_mtproto.rename(PHONE, DEALS_BD, "Deals Bangladesh", username="dealsbangladesh")
 
@@ -189,7 +189,7 @@ async def test_a_channel_the_account_left_is_listed_as_not_joined(
     log_in: LogIn, fake_mtproto: FakeMtproto
 ) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
     await operator.set_listened_channel(DEALS_BD, listening=True)
     fake_mtproto.leave(PHONE, DEALS_BD)
 
@@ -213,7 +213,7 @@ async def test_a_chat_the_account_isnt_in_cant_be_switched_on(
     log_in: LogIn, fake_mtproto: FakeMtproto
 ) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
 
     response = await operator.set_listened_channel(-1001555555555, listening=True)
 
@@ -233,7 +233,7 @@ async def test_a_session_that_stopped_working_asks_to_log_in_again(
     log_in: LogIn, fake_mtproto: FakeMtproto
 ) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
     fake_mtproto.end_sessions()
 
     response = await operator.listened_channels()
@@ -252,7 +252,7 @@ async def test_operators_see_and_change_only_their_own_channels(
     log_in: LogIn, fake_mtproto: FakeMtproto
 ) -> None:
     first = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
     second = await connected(
         log_in,
         fake_mtproto,
@@ -274,7 +274,7 @@ async def test_operators_see_and_change_only_their_own_channels(
 
 async def test_switching_needs_the_csrf_token(log_in: LogIn, fake_mtproto: FakeMtproto) -> None:
     operator = await connected(log_in, fake_mtproto)
-    master_channels(fake_mtproto)
+    source_channels(fake_mtproto)
 
     response = await operator.http.put(
         f"/api/listener/channels/{DEALS_BD}", json={"listening": True}

@@ -11,7 +11,7 @@ from app.links import telegram
 from app.links.content import FoundLink, Location, LocationKind, find_links, remove
 from app.links.expander import ExpansionError, LinkExpander
 from app.links.merchants import MerchantAdapter
-from app.telegram.updates import ForwardedContent, MasterChannel
+from app.telegram.updates import ForwardedContent, SourceChannel
 
 
 class LinkStatus(StrEnum):
@@ -28,7 +28,7 @@ class LinkStatus(StrEnum):
     UNRESOLVED = "unresolved"
     # Not a link of an enabled merchant: kept as it is.
     OTHER = "other"
-    # A link or mention pointing back to the master channel: taken out of the post.
+    # A link or mention pointing back to the source channel: taken out of the post.
     REMOVED = "removed"
 
 
@@ -125,8 +125,8 @@ async def process(
     expander: LinkExpander,
 ) -> ProcessedPost:
     """Find every link in the post and work out what each one is; take out those that
-    point back to the master channel. Links are looked at concurrently."""
-    router = _Router(adapters, expander, content.master_channel)
+    point back to the source channel. Links are looked at concurrently."""
+    router = _Router(adapters, expander, content.source_channel)
     classified = await asyncio.gather(*(router.classify(f) for f in find_links(content)))
     links = [link for link in classified if link is not None]
     removal = remove(
@@ -147,12 +147,12 @@ async def process(
 class _Router:
     adapters: Sequence[MerchantAdapter]
     expander: LinkExpander
-    master: MasterChannel | None
+    source: SourceChannel | None
 
     async def classify(self, found: FoundLink) -> LinkResult | None:
         link = LinkResult(found.location, found.url, LinkStatus.OTHER)
         if found.location.kind == LocationKind.MENTION:
-            if self.master is not None and telegram.mentions(found.url, self.master):
+            if self.source is not None and telegram.mentions(found.url, self.source):
                 return replace(link, status=LinkStatus.REMOVED)
             # Mentions of anyone else are not links.
             return None
@@ -175,7 +175,7 @@ class _Router:
             if resolved != url:
                 link = replace(link, resolved_url=resolved)
                 url, adapter = resolved, self._adapter(resolved)
-        if self.master is not None and telegram.points_to(url, self.master):
+        if self.source is not None and telegram.points_to(url, self.source):
             return replace(link, status=LinkStatus.REMOVED)
         if adapter is None:
             return link

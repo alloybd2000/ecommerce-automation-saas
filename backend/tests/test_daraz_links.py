@@ -1,7 +1,7 @@
 """Seam 2: the Daraz adapter recognises Daraz links, and reads each one's product key and
 clean URL.
 
-STAND-IN SAMPLES. Ticket 02 has not yet delivered its 20 real URLs from master channels.
+STAND-IN SAMPLES. Ticket 02 has not yet delivered its 20 real URLs from source channels.
 The rows below follow the shapes Daraz uses (short links, product pages with tracking or
 with another affiliate's code, with and without a SKU, campaign and store pages). Swap in
 the real samples when ticket 02 records them; the expectations follow the spec's rules.

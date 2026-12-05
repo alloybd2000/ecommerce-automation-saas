@@ -1,9 +1,9 @@
-"""Telegram links and mentions, and whether they point back to a master channel."""
+"""Telegram links and mentions, and whether they point back to a source channel."""
 
 import re
 from urllib.parse import parse_qs, urlsplit
 
-from app.telegram.updates import MasterChannel
+from app.telegram.updates import SourceChannel
 
 TELEGRAM_HOSTS = frozenset({"t.me", "www.t.me", "telegram.me", "www.telegram.me", "telegram.dog"})
 
@@ -20,15 +20,15 @@ def is_telegram_link(url: str) -> bool:
     return parts.scheme == "tg" or (parts.hostname or "").lower() in TELEGRAM_HOSTS
 
 
-def points_to(url: str, master: MasterChannel) -> bool:
-    """A t.me (or tg://) link to the master channel itself or one of its posts."""
+def points_to(url: str, source: SourceChannel) -> bool:
+    """A t.me (or tg://) link to the source channel itself or one of its posts."""
     try:
         parts = urlsplit(url)
     except ValueError:
         return False
     if parts.scheme == "tg":
         domain = parse_qs(parts.query).get("domain", [""])[0]
-        return parts.netloc == "resolve" and _same_username(domain, master)
+        return parts.netloc == "resolve" and _same_username(domain, source)
     if (parts.hostname or "").lower() not in TELEGRAM_HOSTS:
         return False
     segments = [s for s in parts.path.split("/") if s]
@@ -37,21 +37,21 @@ def points_to(url: str, master: MasterChannel) -> bool:
     if not segments:
         return False
     if segments[0] == "c" and len(segments) > 1:
-        return master.chat_id is not None and str(master.chat_id) == (
+        return source.chat_id is not None and str(source.chat_id) == (
             _PRIVATE_LINK_PREFIX + segments[1]
         )
-    return _same_username(segments[0], master)
+    return _same_username(segments[0], source)
 
 
-def mentions(mention: str, master: MasterChannel) -> bool:
-    """An @mention of the master channel."""
-    return _same_username(mention.removeprefix("@"), master)
+def mentions(mention: str, source: SourceChannel) -> bool:
+    """An @mention of the source channel."""
+    return _same_username(mention.removeprefix("@"), source)
 
 
-def _same_username(name: str, master: MasterChannel) -> bool:
+def _same_username(name: str, source: SourceChannel) -> bool:
     # Telegram usernames are case-insensitive.
     return (
-        master.username is not None
+        source.username is not None
         and _USERNAME.fullmatch(name) is not None
-        and name.lower() == master.username.lower()
+        and name.lower() == source.username.lower()
     )

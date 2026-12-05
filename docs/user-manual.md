@@ -143,7 +143,7 @@ ignores your messages.
 
 1. In Telegram, open the bot and press **Start**. The bot doesn't reply to `/start`; it
    only reacts to forwarded posts.
-2. In a channel or group (a **master channel**), long-press a post → **Forward** → choose
+2. In a channel or group (a **source channel**), long-press a post → **Forward** → choose
    the bot.
 3. The bot answers **Converting…** at once. Within a few seconds that message makes way
    for the **draft preview**: the same text, formatting and media, with every Daraz link

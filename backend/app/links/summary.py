@@ -64,5 +64,5 @@ def link_summary(links: Sequence[LinkResult], adapters: Sequence[MerchantAdapter
         lines += _listed([_short(link.original_url) for link in others])
     removed = sum(1 for link in links if link.status == LinkStatus.REMOVED)
     if removed:
-        lines.append(f"Removed {removed} link{'s' if removed > 1 else ''} to the master channel.")
+        lines.append(f"Removed {removed} link{'s' if removed > 1 else ''} to the source channel.")
     return lines

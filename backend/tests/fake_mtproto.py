@@ -314,7 +314,7 @@ class FakeMtproto:
             elif self._kind(forward.account, forward.from_chat_id) is ChatKind.CHANNEL:
                 origin = {
                     "type": "channel",
-                    "chat": {"id": forward.from_chat_id, "type": "channel", "title": "Master"},
+                    "chat": {"id": forward.from_chat_id, "type": "channel", "title": "Source"},
                     "message_id": post.message_id,
                     "date": post.date,
                 }

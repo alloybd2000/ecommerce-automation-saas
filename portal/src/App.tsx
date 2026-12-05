@@ -85,7 +85,7 @@ export function App() {
           <h1 className="text-xl font-semibold tracking-tight text-fg">Settings</h1>
           <p className="mt-0.5 text-sm text-fg-muted">
             Logged in as <span className="font-medium text-fg">{state.me.display_name}</span>.
-            Connect your Daraz affiliate account, choose where the bot publishes, and connect the Telegram account that listens to master channels.
+            Connect your Daraz affiliate account, choose where the bot publishes, and connect the Telegram account that listens to source channels.
           </p>
         </div>
         {state.error && <Alert tone="error">{state.error}</Alert>}
