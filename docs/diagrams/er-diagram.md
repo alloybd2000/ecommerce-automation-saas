@@ -75,6 +75,11 @@ erDiagram
         uuid id PK
         uuid user_id FK
     }
+    remembered_posts {
+        uuid id PK
+        uuid user_id FK
+        uuid draft_id FK
+    }
     merchant_connections {
         uuid id PK
         uuid user_id FK
@@ -108,6 +113,8 @@ erDiagram
     users ||--o| master_channels : "reviews in"
     users ||--o| publishing_settings : "configures"
     users ||--o{ auto_publish_events : "counts"
+    users ||--o{ remembered_posts : "remembers"
+    drafts |o--o| remembered_posts : "is remembered as"
     users ||--o{ merchant_connections : "connects"
     users ||--o{ connection_expiries : "records"
     users ||--o| listener_connections : "listens with"
@@ -198,6 +205,7 @@ erDiagram
         varchar(255) auto_published_from "null"
         varchar(255) review_note "null"
         boolean hand_edited "default false"
+        boolean duplicate "default false"
         bigint summary_message_id "null"
         bigint ack_message_id "null"
         timestamptz created_at
@@ -274,6 +282,16 @@ erDiagram
         uuid user_id FK
         timestamptz at
     }
+    remembered_posts {
+        uuid id PK
+        uuid user_id FK
+        varchar(64) fingerprint
+        uuid draft_id FK "null"
+        varchar(255) source "null"
+        timestamptz arrived_at
+        varchar(32) outcome "Outcome, default waiting"
+        timestamptz decided_at "null"
+    }
 
     users ||--o{ drafts : "owns"
     users ||--o{ affiliate_link_cache : "caches"
@@ -281,6 +299,8 @@ erDiagram
     users ||--o| master_channels : "reviews in"
     users ||--o| publishing_settings : "configures"
     users ||--o{ auto_publish_events : "counts"
+    users ||--o{ remembered_posts : "remembers"
+    drafts |o--o| remembered_posts : "is remembered as"
     users ||--o{ listened_channels : "sets up"
     listened_channels |o--o{ drafts : "is source of"
     drafts ||--o{ link_results : "has"
@@ -405,6 +425,7 @@ No column is a database enum: each is a `varchar` holding the value of a Python 
 |---|---|---|
 | `drafts.status` | `app.drafts.DraftStatus` | `collecting`, `converting`, `ready`, `publishing`, and the final states `published`, `partially_published`, `failed`, `unconfirmed`, `rejected` |
 | `drafts.approval_mode`, `listened_channels.approval_mode`, `publishing_settings.manual_forward_approval_mode` | `app.publishing_settings.ApprovalMode` | `manual`, `auto_when_clean` |
+| `remembered_posts.outcome` | `app.duplicates.Outcome` | `waiting`, `published`, `partially_published`, `unconfirmed`, `rejected`, `failed`, `skipped` |
 | `link_results.status` | `app.links.pipeline.LinkStatus` | `pending`, `converted`, `cached`, `failed` |
 | `channels.status` | `app.channels.ChannelStatus` | `ok`, `bot_not_admin`, `unreachable` |
 | `deliveries.status` | `app.publishing.DeliveryStatus` | `queued`, `sending`, `sent`, `unknown`, `failed` |
