@@ -473,6 +473,9 @@ class PublishingSettings(Base):
     catch_up_minutes: Mapped[int] = mapped_column(Integer, server_default="30")
     # At most this many drafts auto-published per rolling hour; null for no limit.
     auto_publish_limit: Mapped[int | None] = mapped_column(Integer, server_default="200")
+    # The duplicate window (ADR-0008): a listened post with the same products as one that
+    # arrived within this many hours is a Duplicate; null switches the check off.
+    duplicate_window_hours: Mapped[int | None] = mapped_column(Integer, server_default="24")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
