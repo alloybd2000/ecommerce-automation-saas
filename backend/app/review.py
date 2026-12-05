@@ -212,7 +212,9 @@ async def _show_for_review(
 
 async def _hold(session: AsyncSession, jobs: Jobs, draft: Draft) -> None:
     """Keep the converted draft until the operator has a usable master channel, with
-    nothing of it shown, and tell them (once per outage). Commits."""
+    nothing of it shown, and tell them (once per outage). If they have one after all (the
+    draft was in a channel that is no longer theirs, or theirs started working
+    meanwhile), the draft goes on to be posted there. Commits."""
     draft.status = drafts.DraftStatus.HELD
     draft.review_chat_id = None
     draft.preview_message_ids = []
@@ -220,6 +222,10 @@ async def _hold(session: AsyncSession, jobs: Jobs, draft: Draft) -> None:
     draft.ack_message_id = None
     user_id = draft.user_id
     await session.commit()
+    if await master_channel.usable_chat_id(session, user_id) is not None:
+        logger.info("draft held, and released to the master channel in use")
+        await master_channel.release_held(session, jobs, user_id)
+        return
     logger.info("draft held: no usable master channel")
     await master_channel.alert_once(session, jobs, user_id)
 
@@ -242,6 +248,8 @@ async def _show(
         session, telegram, jobs, draft, content, failed=failed, limit_window=limit_window
     ):
         return
+    # Again: going to review after all may have rolled back the chat chosen just now.
+    draft.review_chat_id = chat_id
     if not draft.preview_message_ids:
         draft.preview_message_ids = await drafts.send_post(telegram, chat_id, content)
         draft.publishable_content = content.to_json()

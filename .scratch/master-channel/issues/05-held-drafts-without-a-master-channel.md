@@ -36,3 +36,9 @@
   - "Converting…" left in a master channel that then refused the post is not cleaned up (the bot can't delete there any more).
   - A draft waiting for review in a master channel the operator then replaces stays in the old one.
 - Tests: `tests/test_held_drafts.py` (13). Full suite 379 passed; mypy and ruff clean; portal builds.
+
+**2026-12-05 (after the branch review):**
+
+- **Held with a working master channel:** a draft held while the operator has a usable master channel (refused by a channel that is no longer theirs, or held just as theirs started working) is released at once (`review._hold`), and `/tick` releases any still held for a working channel (`master_channel.recheck_held`, was `recheck_unusable`). An alert that finds nothing wrong no longer counts as the outage's one alert.
+- **Stuck since ticket 03, removed:** the clause that released a draft still `converting` after 10 minutes could queue a second job for one that was only slow. No deployed database has such drafts (ticket 03 never ran without ticket 05 outside this branch), so it is gone.
+- **Review chat after a rollback:** a draft sent to review after auto-publishing found its destination channels gone keeps its review chat (`review._show`). No test: it needs two races at once.

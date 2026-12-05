@@ -338,7 +338,61 @@ async def test_one_operators_missing_master_channel_holds_only_their_drafts(
     assert (await held(without), await held(other)) == (1, 0)
 
 
-async def test_a_draft_left_unposted_before_drafts_were_held_is_released_too(
+OTHER_MASTER_CHANNEL = MASTER_CHANNEL - 1
+
+
+async def test_a_draft_refused_by_a_replaced_master_channel_goes_to_the_one_in_use(
+    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
+) -> None:
+    portal = await with_master_channel(
+        await operator_with_channels(log_in, fake_telegram), fake_telegram
+    )
+
+    async def after_the_acknowledgement() -> None:
+        async def at_the_post() -> None:
+            # The operator moved to another master channel and took the bot out of the
+            # old one, where this draft was acknowledged.
+            await with_master_channel(portal, fake_telegram, OTHER_MASTER_CHANNEL)
+            fake_telegram.fail_next("sendMessage", status=403, description=NOT_A_MEMBER)
+
+        fake_telegram.while_next("sendMessage", at_the_post)
+
+    fake_telegram.while_next("sendMessage", after_the_acknowledgement)
+
+    await forward(send_update, run_jobs, "Deal 1")
+
+    assert posted_in(fake_telegram, OTHER_MASTER_CHANNEL) == ["Deal 1"]
+    assert await held(portal) == 0
+    assert alerts(fake_telegram) == []
+    # No alert was counted for it either: a real outage still says so.
+    fake_telegram.fail_next("sendMessage", status=403, description=NOT_A_MEMBER)
+    await forward(send_update, run_jobs, "Deal 2")
+    assert len(alerts(fake_telegram)) == 1
+
+
+@pytest.mark.without_master_channel
+async def test_the_tick_releases_drafts_held_for_a_master_channel_that_works(
+    app: FastAPI,
+    log_in: LogIn,
+    send_update: Webhook,
+    run_jobs: RunJobs,
+    fake_telegram: FakeTelegram,
+) -> None:
+    portal = await operator_with_channels(log_in, fake_telegram)
+    await forward(send_update, run_jobs, "Deal 1")
+    # A draft held at the very moment the master channel was set: the release that
+    # setting it does came too early for it.
+    await give_master_channel(app, OPERATOR_TELEGRAM_ID)
+
+    ticked = await portal.http.post("/tick", headers={"X-Tick-Secret": TICK_SECRET})
+    await run_jobs()
+
+    assert ticked.status_code == 200
+    assert posted_in(fake_telegram, master_channel_of(OPERATOR_TELEGRAM_ID)) == ["Deal 1"]
+    assert await held(portal) == 0
+
+
+async def test_a_draft_still_converting_is_left_alone_when_held_drafts_are_released(
     app: FastAPI,
     log_in: LogIn,
     send_update: Webhook,
@@ -348,15 +402,13 @@ async def test_a_draft_left_unposted_before_drafts_were_held_is_released_too(
     portal = await with_master_channel(
         await operator_with_channels(log_in, fake_telegram), fake_telegram
     )
-    # What ticket 03 left behind when the master channel refused a post: a draft still
-    # converting, with a review chat and nothing in it.
-    await refuse_the_post_after_its_acknowledgement(fake_telegram)
-    await forward(send_update, run_jobs, "Deal 1")
+    # A draft whose conversion is taking long: acknowledged, and nothing posted yet.
+    await send_update(forwarded_post(OPERATOR_TELEGRAM_ID, text="Deal 1"))
     async with app.state.sessionmaker() as db:
         await db.execute(
             text(
-                "UPDATE drafts SET status = 'converting', review_chat_id = :master, "
-                "updated_at = now() - interval '20 minutes' WHERE status = 'held'"
+                "UPDATE drafts SET review_chat_id = :master, ack_message_id = 4242, "
+                "updated_at = now() - interval '20 minutes'"
             ),
             {"master": MASTER_CHANNEL},
         )
@@ -365,6 +417,8 @@ async def test_a_draft_left_unposted_before_drafts_were_held_is_released_too(
     (await portal.reverify_master_channel()).raise_for_status()
     await run_jobs()
 
+    # Not acknowledged a second time, and posted once.
+    assert [r.payload["text"] for r in fake_telegram.requests if r.method == "sendMessage"].count(
+        "Converting…"
+    ) == 0
     assert posted_in(fake_telegram, MASTER_CHANNEL) == ["Deal 1"]
-    [summary] = fake_telegram.review_summaries()
-    assert summary.payload["chat_id"] == MASTER_CHANNEL

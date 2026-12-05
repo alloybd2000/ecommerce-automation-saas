@@ -1,5 +1,5 @@
 ---
-Status: accepted (2026-12-05). Not built yet: `.scratch/master-channel/`. Renames the "master channel" of ADR-0005 to **Source channel**.
+Status: accepted (2026-12-05). Built: `.scratch/master-channel/`. Renames the "master channel" of ADR-0005 to **Source channel**.
 ---
 
 # Every draft is posted to the operator's own master channel, and reviewed there

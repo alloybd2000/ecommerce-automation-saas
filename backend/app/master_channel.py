@@ -16,7 +16,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import procrastinate
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -35,10 +35,6 @@ NO_MASTER_CHANNEL_ALERT = (
     "⚠ Drafts are waiting: you have no master channel. Set one in the portal → Master "
     "channel, and they will be posted there."
 )
-# A draft still converting after this long with nothing posted was refused by the master
-# channel before drafts were held (ticket 03): released like a held one.
-_STUCK_AFTER = timedelta(minutes=10)
-
 IS_DESTINATION = (
     "This is one of your destination channels. Your master channel is where drafts are "
     "reviewed before they are published, so it has to be a separate, private channel."
@@ -201,17 +197,10 @@ async def release_held(db: AsyncSession, jobs: Jobs, user_id: uuid.UUID) -> None
     with one note saying how many. The next outage alerts again. Commits."""
     window = (await publishing_settings.view(db, user_id)).catch_up_minutes
     now = datetime.now(UTC)
-    stuck = and_(
-        Draft.status == DraftStatus.CONVERTING,
-        Draft.summary_message_id.is_(None),
-        Draft.preview_message_ids == [],
-        Draft.review_chat_id != Draft.operator_chat_id,
-        Draft.updated_at < now - _STUCK_AFTER,
-    )
     waiting = list(
         await db.scalars(
             select(Draft)
-            .where(Draft.user_id == user_id, or_(Draft.status == DraftStatus.HELD, stuck))
+            .where(Draft.user_id == user_id, Draft.status == DraftStatus.HELD)
             .order_by(Draft.created_at, Draft.id)
             .with_for_update()
         )
@@ -224,8 +213,6 @@ async def release_held(db: AsyncSession, jobs: Jobs, user_id: uuid.UUID) -> None
             skipped += 1
             continue
         draft.status = DraftStatus.CONVERTING
-        draft.review_chat_id = None
-        draft.ack_message_id = None
         released.append(draft.id)
     await db.execute(update(User).where(User.id == user_id).values(master_channel_alerted_at=None))
     await db.commit()
@@ -238,25 +225,28 @@ async def release_held(db: AsyncSession, jobs: Jobs, user_id: uuid.UUID) -> None
             logger.info("held drafts released")
 
 
-async def recheck_unusable(
+async def recheck_held(
     sessionmaker: async_sessionmaker[AsyncSession], telegram: TelegramClient, jobs: Jobs
 ) -> None:
-    """Look again at master channels the bot couldn't post in that have drafts held for
-    them: one the bot can post in again gets its held drafts (/tick)."""
+    """Look again at every master channel that has drafts held for it (/tick). One the
+    bot couldn't post in is checked, and gets its held drafts if the bot can post again;
+    one that works gets them at once (a draft held just as it started working)."""
     async with sessionmaker() as db:
-        waiting_for = list(
-            await db.scalars(
-                select(MasterChannel.user_id).where(
-                    MasterChannel.status != ChannelStatus.OK,
+        waiting_for = (
+            await db.execute(
+                select(MasterChannel.user_id, MasterChannel.status).where(
                     select(Draft.id)
                     .where(Draft.user_id == MasterChannel.user_id, Draft.status == DraftStatus.HELD)
                     .exists(),
                 )
             )
-        )
-    for user_id in waiting_for:
+        ).all()
+    for user_id, status in waiting_for:
         async with sessionmaker() as db:
             with log_context(operator_id=user_id):
+                if status == ChannelStatus.OK:
+                    await release_held(db, jobs, user_id)
+                    continue
                 try:
                     await reverify(db, telegram, jobs, user_id=user_id)
                 except NoMasterChannel:
@@ -295,6 +285,14 @@ async def master_channel_alert_job(context: procrastinate.JobContext, user_id: s
     async with sessionmaker() as db:
         chat_id = await identity.telegram_user_id_of(db, uuid.UUID(user_id))
         text = alert_text(await of(db, uuid.UUID(user_id)))
+        if text is None:
+            # Nothing is wrong any more: this was no outage, so the next one alerts.
+            await db.execute(
+                update(User)
+                .where(User.id == uuid.UUID(user_id))
+                .values(master_channel_alerted_at=None)
+            )
+            await db.commit()
     if chat_id is None or text is None:
         return
     with (

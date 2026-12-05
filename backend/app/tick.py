@@ -31,7 +31,7 @@ async def tick(
         check_due_after=timedelta(seconds=settings.connection_check_due_after_seconds),
     )
     await listener_expiry.queue_unalerted(sessionmaker, jobs)
-    await master_channel.recheck_unusable(sessionmaker, request.app.state.telegram, jobs)
+    await master_channel.recheck_held(sessionmaker, request.app.state.telegram, jobs)
     await publishing_settings.prune_auto_publish_events(
         sessionmaker, window=timedelta(seconds=settings.auto_publish_limit_window_seconds)
     )

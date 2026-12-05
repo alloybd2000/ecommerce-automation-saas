@@ -56,7 +56,13 @@ A forwarded or listened post waiting to be converted, reviewed and published. It
 | Update | Store the processed post once its links are classified | `backend/app/links/drafts.py` `process_links` |
 | Read | Find the draft's operator before converting its links | `backend/app/links/conversion.py` `convert` |
 | Update | Record the "Converting…" acknowledgement | `backend/app/review.py` `_acknowledge` |
-| Update | Record the preview, the summary and move to `ready` | `backend/app/review.py` `_show_for_review` |
+| Update | Fix the chat the draft is shown in (the operator's master channel) once it is converted | `backend/app/review.py` `_show_for_review` |
+| Update | Record the post, the summary and move to `ready` | `backend/app/review.py` `_show` |
+| Update | No usable master channel: clear what was shown and move to `held` | `backend/app/review.py` `_hold` |
+| Update, Delete | The master channel works again: held drafts go back to `converting` to be posted, and those older than the catch-up window are deleted | `backend/app/master_channel.py` `release_held` |
+| Update | The post was edited in the master channel while the draft waited: store it as the content to publish and mark the draft hand-edited | `backend/app/review.py` `handle_edit` |
+| Read | Redraw the summary of a hand-edited draft | `backend/app/review.py` `redraw_summary_job` |
+| Update | Record the post an auto-published draft gets in the master channel | `backend/app/publishing.py` `post_auto_published` |
 | Update | Start auto-publishing, or fall back to manual with a review note when the limit is reached | `backend/app/review.py` `_auto_publish` |
 | Update | A review button moves the draft to `publishing` or back to `converting` (retry) | `backend/app/review.py` `_act`; `backend/app/publishing.py` `start` |
 | Delete | The operator rejects the draft | `backend/app/review.py` `_act` |
