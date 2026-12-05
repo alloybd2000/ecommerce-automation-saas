@@ -218,6 +218,7 @@ async def test_publishing_settings_default_to_manual_and_a_30_minute_catch_up(
         "manual_forward_approval_mode": "manual",
         "catch_up_minutes": 30,
         "auto_publish_limit": 200,
+        "duplicate_window_hours": 24,
     }
 
 

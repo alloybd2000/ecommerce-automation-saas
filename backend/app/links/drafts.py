@@ -3,7 +3,6 @@
 import logging
 import uuid
 from collections.abc import Sequence
-from datetime import timedelta
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -28,11 +27,10 @@ async def process_links(
     *,
     adapters: Sequence[MerchantAdapter],
     expander: LinkExpander,
-    duplicate_window: timedelta,
 ) -> None:
     """Process the links of a draft waiting for its preview, unless that is done already.
     Its products are then known: they are remembered, and a listened post with the same
-    ones as a post from within `duplicate_window` is marked a Duplicate (app.duplicates).
+    ones as a post from within their duplicate window is marked a Duplicate (app.duplicates).
     Expanding links takes network calls, so no row lock is held meanwhile."""
     async with sessionmaker() as db:
         draft = await db.get(Draft, draft_id)
@@ -54,7 +52,7 @@ async def process_links(
             LinkResultRow(draft_id=draft_id, position=position, **link.to_json())
             for position, link in enumerate(processed.links)
         )
-        await duplicates.spot(db, draft, processed.links, window=duplicate_window)
+        await duplicates.spot(db, draft, processed.links)
         await db.commit()
     with log_context(links=len(processed.links)):
         logger.info("links processed")

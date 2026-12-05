@@ -20,6 +20,7 @@ class ApprovalMode(StrEnum):
 
 
 DEFAULT_AUTO_PUBLISH_LIMIT = 200
+DEFAULT_DUPLICATE_WINDOW_HOURS = 24
 
 
 @dataclass(frozen=True)
@@ -28,10 +29,13 @@ class SettingsView:
     catch_up_minutes: int = 30
     # Per rolling hour; None for no limit.
     auto_publish_limit: int | None = DEFAULT_AUTO_PUBLISH_LIMIT
+    # The duplicate window (ADR-0008); None switches the check off.
+    duplicate_window_hours: int | None = DEFAULT_DUPLICATE_WINDOW_HOURS
 
 
 class _Unchanged:
-    """An update leaving a setting as it is (None means "no limit" for the limit)."""
+    """An update leaving a setting as it is (None means "no limit" for the limit, and
+    "off" for the duplicate window)."""
 
 
 UNCHANGED = _Unchanged()
@@ -45,6 +49,7 @@ async def view(db: AsyncSession, user_id: uuid.UUID) -> SettingsView:
         ApprovalMode(row.manual_forward_approval_mode),
         row.catch_up_minutes,
         row.auto_publish_limit,
+        row.duplicate_window_hours,
     )
 
 
@@ -55,8 +60,11 @@ async def update(
     manual_forward_approval_mode: ApprovalMode | None = None,
     catch_up_minutes: int | None = None,
     auto_publish_limit: int | None | _Unchanged = UNCHANGED,
+    duplicate_window_hours: int | None | _Unchanged = UNCHANGED,
 ) -> SettingsView:
     changes: dict[str, object] = {}
+    if not isinstance(duplicate_window_hours, _Unchanged):
+        changes["duplicate_window_hours"] = duplicate_window_hours
     if not isinstance(auto_publish_limit, _Unchanged):
         changes["auto_publish_limit"] = auto_publish_limit
     if manual_forward_approval_mode is not None:

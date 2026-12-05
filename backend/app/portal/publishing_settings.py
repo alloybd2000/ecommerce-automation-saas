@@ -20,6 +20,9 @@ class SettingsChanges(BaseModel):
     catch_up_minutes: Annotated[int, Field(ge=1, le=1440)] | None = None
     # Null: no limit. Left out: unchanged.
     auto_publish_limit: Annotated[int, Field(ge=1, le=10000)] | None = None
+    # Null: off. Left out: unchanged. A week at most, which is how long posts are
+    # remembered (`duplicate_memory_keep_seconds`).
+    duplicate_window_hours: Annotated[int, Field(ge=1, le=168)] | None = None
 
 
 @router.get("")
@@ -42,6 +45,11 @@ async def update_settings(
                 if "auto_publish_limit" in body.model_fields_set
                 else publishing_settings.UNCHANGED
             ),
+            duplicate_window_hours=(
+                body.duplicate_window_hours
+                if "duplicate_window_hours" in body.model_fields_set
+                else publishing_settings.UNCHANGED
+            ),
         )
     )
 
@@ -51,4 +59,5 @@ def _json(view: SettingsView) -> dict[str, Any]:
         "manual_forward_approval_mode": view.manual_forward_approval_mode.value,
         "catch_up_minutes": view.catch_up_minutes,
         "auto_publish_limit": view.auto_publish_limit,
+        "duplicate_window_hours": view.duplicate_window_hours,
     }

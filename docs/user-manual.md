@@ -25,6 +25,7 @@ When one person does both, follow Part A and then Part B.
 | Connect a Telegram account as your **listener** and choose **listened channels**, so deal posts reach the bot without you forwarding them | Works in tests; the live check on always-on hosting is sprint 2 ticket 10 |
 | Choose an **approval mode** per listened channel and for your own forwards: review each draft, or auto-publish clean ones | Works |
 | Cap auto-publishing with an hourly **auto-publish limit**, and catch up on posts missed during a restart | Works |
+| Have a listened post with the same products as a recent one (a **duplicate**) wait for your decision instead of auto-publishing | Works in tests |
 
 A draft's post in your master channel shows it exactly as it will be published, with your
 affiliate links in it.
@@ -370,9 +371,10 @@ An **approval mode** decides what happens to a draft once its links are converte
 | **Manual** | The draft is posted in your master channel with the review summary, and you decide with the buttons (B5). |
 | **Auto-publish when clean** | A **clean draft** is posted in your master channel and published to all your destination channels at once, with a result line under it and no buttons. Anything else waits for your review, as in Manual. |
 
-A draft is **clean** when none of its Daraz links failed and its text fits Telegram's
-limit (1,024 characters for a post with a photo or video, 4,096 without). An auto draft
-also waits for review when you have no destination channel yet.
+A draft is **clean** when none of its Daraz links failed, its text fits Telegram's
+limit (1,024 characters for a post with a photo or video, 4,096 without), and it is not
+a duplicate (below). An auto draft also waits for review when you have no destination
+channel yet.
 
 There are two places to set a mode, and they cover different posts:
 
@@ -388,6 +390,31 @@ The **Publishing settings** card also has:
 | --- | --- |
 | **Catch-up window (minutes)** | After a restart, the listener picks up the posts it missed in each listened channel, but only those at most this old. 1–1440, 30 to start with. |
 | **Auto-publish limit (per hour)** | At most this many drafts auto-publish in any hour. Over it, drafts wait for your review, with a note saying so. 1–10000, 200 to start with; leave it empty for no limit. |
+| **Duplicate window (hours)** | How long a post's products are remembered for spotting duplicates (below). 1–168, 24 to start with; leave it empty to switch the check off. |
+
+**Duplicates.** Source channels copy each other, and some repeat their own posts. A post
+picked up from a listened channel is a **duplicate** when it links to exactly the same
+products as another post that arrived within the duplicate window, whatever the wording
+and whoever's affiliate link it carried. A duplicate is posted in your master channel
+like any draft, but it never auto-publishes: its review summary starts with a line such
+as `Same products as a post from Deals BD, published at 10:05`, and you press
+**Publish now** or **Reject**.
+
+- The line names the most recent earlier post and what happened to it: `published`,
+  `rejected`, or `waiting since` when it is still in your master channel. It is written
+  when the duplicate arrives and doesn't change afterwards.
+- Posts you forward by hand are never held as duplicates. A listened post with the same
+  products as your forward is.
+- The products must match exactly. One product posted alone is not a duplicate of a
+  list that included it. Posts with no product link (a store or campaign page only) are
+  never duplicates.
+- An earlier post that failed to publish everywhere doesn't count: the next copy runs
+  as normal.
+- Every copy starts the window again. A product that a channel reposts more often than
+  the window auto-publishes once and then waits every time. Publish those by hand when
+  you want them repeated, or shorten the window.
+- A change to the window applies to posts arriving from then on. Drafts already in your
+  master channel keep their line and their buttons.
 
 **What the bot's lines mean.** Under a post in the master channel:
 
@@ -397,6 +424,7 @@ The **Publishing settings** card also has:
 | `✅ Auto-published <first line of the post> from <channel> → 4/4 channels` | A clean draft was auto-published to every destination channel. "from your forward" means you forwarded it yourself. |
 | A result with `✓`, `✗` or `?` per channel | A draft did not reach every channel. `?` means the post may have gone out; check the channel. |
 | A review summary starting `Auto-publish limit reached (200/h)` | The hourly limit was reached, so this draft waits for your review. |
+| A review summary starting `Same products as a post from <channel>, …` (or `as your forward`) | A duplicate: a post with the same products arrived within your duplicate window. Publish it or reject it. |
 | `✏️ Edited by hand: it will be published exactly as it is now.` | Someone edited the post, and the system has the edit (B5). |
 
 With the master channel muted in Telegram, an auto-published post doesn't notify you.
@@ -427,7 +455,7 @@ In the operator chat (your chat with the bot), which now only gets alerts and no
 | The Listener card says the server can't connect Telegram accounts yet | The system owner hasn't set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` (A2). |
 | The Listener card says the account belongs to another operator | That Telegram account is already someone's listener or their own login. Connect a different one. |
 | A listened channel's posts don't arrive | Check that the switch is on, that the post has a Daraz link, and that the Listener status is **Active** with a recent **Last post received**. A channel with "Restrict saving content" can't be listened to. |
-| A listened channel set to Auto still asks for review | The draft wasn't clean (a failed link or text too long), you have no destination channel, or the auto-publish limit was reached (B8). |
+| A listened channel set to Auto still asks for review | The draft wasn't clean (a failed link, text too long, or a duplicate), you have no destination channel, or the auto-publish limit was reached (B8). |
 
 ---
 

@@ -275,6 +275,7 @@ erDiagram
         varchar(32) manual_forward_approval_mode "ApprovalMode, default manual"
         int catch_up_minutes "default 30"
         int auto_publish_limit "null = no limit; default 200"
+        int duplicate_window_hours "null = off; default 24"
         timestamptz updated_at
     }
     auto_publish_events {

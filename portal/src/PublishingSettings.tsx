@@ -4,7 +4,7 @@ import { Alert, Button, Card, CardHeader, Icon, Input, LoadingRow } from "./ui";
 
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 422) {
-    return "Enter a catch-up window of 1–1440 minutes, and a limit of 1–10000 (or leave it empty).";
+    return "Enter a catch-up window of 1–1440 minutes, a limit of 1–10000 (or leave it empty), and a duplicate window of 1–168 hours (or leave it empty).";
   }
   return "Something went wrong. Please try again.";
 }
@@ -15,6 +15,7 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
   const [mode, setMode] = useState<ApprovalMode>("manual");
   const [minutes, setMinutes] = useState("30");
   const [limit, setLimit] = useState("200");
+  const [duplicateHours, setDuplicateHours] = useState("24");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -24,6 +25,9 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
     setMode(loaded.manual_forward_approval_mode);
     setMinutes(String(loaded.catch_up_minutes));
     setLimit(loaded.auto_publish_limit === null ? "" : String(loaded.auto_publish_limit));
+    setDuplicateHours(
+      loaded.duplicate_window_hours === null ? "" : String(loaded.duplicate_window_hours),
+    );
   };
 
   useEffect(() => {
@@ -44,6 +48,7 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
           manual_forward_approval_mode: mode,
           catch_up_minutes: Number(minutes),
           auto_publish_limit: limit.trim() === "" ? null : Number(limit),
+          duplicate_window_hours: duplicateHours.trim() === "" ? null : Number(duplicateHours),
         }),
       );
       setSaved(true);
@@ -59,7 +64,7 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
       <CardHeader
         icon={<Icon.Zap className="size-5" />}
         title="Publishing settings"
-        description="A clean draft in auto mode (no failed links, text within Telegram's length limit) publishes at once; anything else waits for your review."
+        description="A clean draft in auto mode (no failed links, text within Telegram's length limit, not a duplicate) publishes at once; anything else waits for your review."
       />
       {settings === null ? (
         error ? (
@@ -113,6 +118,23 @@ export function PublishingSettings({ csrfToken }: { csrfToken: string }) {
             <span className="mt-1 block text-xs text-fg-muted">
               Drafts over it wait for your review, so a runaway channel can't flood yours. Leave
               empty for no limit.
+            </span>
+          </label>
+          <label className="block">
+            <span className="text-sm font-medium text-fg">Duplicate window (hours)</span>
+            <Input
+              type="number"
+              min={1}
+              max={168}
+              value={duplicateHours}
+              placeholder="Off"
+              onChange={(e) => setDuplicateHours(e.target.value)}
+              className="mt-1 max-w-32"
+            />
+            <span className="mt-1 block text-xs text-fg-muted">
+              A post from a listened channel with the same products as one that arrived within
+              this many hours waits for your decision, with a note saying which. Posts you forward
+              by hand are never held. Leave empty to switch this off.
             </span>
           </label>
           {error && <Alert tone="error">{error}</Alert>}
