@@ -130,6 +130,9 @@ class Draft(Base):
     # Someone edited the draft's post in the master channel while it waited: the edited
     # post (`publishable_content`) is published as it is, and its links aren't retried.
     hand_edited: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    # A Duplicate (ADR-0008): a listened post with the same products as a recent one. Not
+    # a clean draft, so it never auto-publishes; `review_note` names the earlier post.
+    duplicate: Mapped[bool] = mapped_column(Boolean, server_default=false())
     # The message under the preview with the review buttons, edited with the result.
     summary_message_id: Mapped[int | None] = mapped_column(BigInteger)
     # "Converting…", sent when work on the draft starts; deleted once the preview is up.
@@ -486,3 +489,32 @@ class AutoPublishEvent(Base):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index("ix_auto_publish_events_user_at", "user_id", "at"),)
+
+
+class RememberedPost(Base):
+    """The products of a post that became a draft, kept after the draft is deleted so
+    that a later listened post with the same ones is spotted as a Duplicate (ADR-0008).
+    One row per post with product keys, hand forwards included; pruned after a week."""
+
+    __tablename__ = "remembered_posts"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # A hash of the post's set of product keys (app.duplicates.fingerprint).
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    # The post's draft, while it exists: how its outcome finds this row.
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("drafts.id", ondelete="SET NULL"), index=True
+    )
+    # The listened channel's title when the post was picked up; null for a hand forward.
+    source: Mapped[str | None] = mapped_column(String(255))
+    # When the post's draft was recorded: the duplicate window runs from here.
+    arrived_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # app.duplicates.Outcome: waiting until the draft finishes.
+    outcome: Mapped[str] = mapped_column(String(32), server_default="waiting")
+    # When the draft finished. Null while it waits.
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index("ix_remembered_posts_user_fingerprint", "user_id", "fingerprint", "arrived_at"),
+    )
