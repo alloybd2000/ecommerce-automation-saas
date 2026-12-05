@@ -59,6 +59,10 @@ erDiagram
         uuid id PK
         uuid user_id FK
     }
+    master_channels {
+        uuid id PK
+        uuid user_id FK "unique"
+    }
     deliveries {
         uuid id PK
         uuid draft_id FK
@@ -101,6 +105,7 @@ erDiagram
     users ||--o{ drafts : "owns"
     users ||--o{ affiliate_link_cache : "caches"
     users ||--o{ channels : "publishes to"
+    users ||--o| master_channels : "reviews in"
     users ||--o| publishing_settings : "configures"
     users ||--o{ auto_publish_events : "counts"
     users ||--o{ merchant_connections : "connects"
@@ -127,6 +132,7 @@ erDiagram
         uuid id PK
         varchar(200) display_name
         varchar(64) timezone "default Asia/Dhaka"
+        timestamptz master_channel_alerted_at "null"
         timestamptz created_at
     }
     login_identities {
@@ -178,6 +184,7 @@ erDiagram
         uuid id PK
         uuid user_id FK
         bigint operator_chat_id
+        bigint review_chat_id "null until posted"
         jsonb forwarded_content
         jsonb processed_content "null"
         jsonb publishable_content "null"
@@ -190,6 +197,7 @@ erDiagram
         varchar(32) approval_mode "ApprovalMode, default manual"
         varchar(255) auto_published_from "null"
         varchar(255) review_note "null"
+        boolean hand_edited "default false"
         bigint summary_message_id "null"
         bigint ack_message_id "null"
         timestamptz created_at
@@ -231,6 +239,16 @@ erDiagram
         timestamptz last_checked_at
         timestamptz created_at
     }
+    master_channels {
+        uuid id PK
+        uuid user_id FK "unique"
+        bigint chat_id
+        varchar(255) title
+        varchar(64) username "null"
+        varchar(32) status "ChannelStatus"
+        timestamptz last_checked_at
+        timestamptz created_at
+    }
     deliveries {
         uuid id PK
         uuid draft_id FK "unique with channel_id"
@@ -260,6 +278,7 @@ erDiagram
     users ||--o{ drafts : "owns"
     users ||--o{ affiliate_link_cache : "caches"
     users ||--o{ channels : "publishes to"
+    users ||--o| master_channels : "reviews in"
     users ||--o| publishing_settings : "configures"
     users ||--o{ auto_publish_events : "counts"
     users ||--o{ listened_channels : "sets up"

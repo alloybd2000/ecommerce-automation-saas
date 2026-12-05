@@ -15,7 +15,7 @@ C4Container
         ContainerDb(db, "Database", "PostgreSQL 16", "Operator data, sealed credentials, the job queue and the affiliate link cache")
     }
 
-    System_Ext(botapi, "Telegram Bot API", "The shared bot: receives forwards, sends previews, publishes")
+    System_Ext(botapi, "Telegram Bot API", "The shared bot: receives forwards, posts drafts in master channels, publishes")
     System_Ext(mtproto, "Telegram MTProto", "Operators' own accounts: read listened channels, forward to the bot")
     System_Ext(widget, "Telegram Login Widget", "Proves a Telegram account to the portal")
     System_Ext(daraz, "Daraz affiliate dashboard", "Affiliate link generator")

@@ -95,12 +95,13 @@ sequenceDiagram
     end
 
     Note over Jobs,TG: publish job runs as in sequence-review-and-publish.md
+    Note over Jobs,TG: Before its first delivery, the publish job posts the draft in the master channel with "Publishing…" under it
     alt Delivered to every channel
-        Jobs->>TG: sendMessage "✅ Auto-published … from the channel → N/N channels"
+        Jobs->>TG: editMessageText "✅ Auto-published … from the channel → N/N channels"
     else Anything else
-        Jobs->>TG: Send the post as a preview, then the per-channel result
+        Jobs->>TG: editMessageText with the per-channel result
     end
-    TG-->>Op: Result in the operator chat
+    TG-->>Op: Result under the post in the master channel
 ```
 
 ## Catch-up after downtime
@@ -154,5 +155,5 @@ sequenceDiagram
 - The pickup is how the webhook tells the listener's forward from one the operator made by hand, even when the listener is the operator's own account. Each pickup message is matched once.
 - A channel origin is matched by chat and message ID; a group's post, or a repost of a person, carries only a date and is matched by that.
 - The forward and the webhook race: whichever finishes second queues the deletion of the listener's copy. Only the webhook-second case is drawn.
-- Previews and results always go to the operator's own chat with the bot, not the listener account's.
+- Drafts and results go to the operator's master channel (ADR-0006); alerts and notes go to the operator's own chat with the bot, not the listener account's.
 - Simplified: album parts from a listened channel go through the album path, and each part matches the same pickup.

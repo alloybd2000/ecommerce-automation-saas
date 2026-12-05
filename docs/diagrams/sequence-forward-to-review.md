@@ -1,6 +1,6 @@
 # Sequence: forward to review
 
-The primary flow, first half (ADR-0001): the operator forwards a post to the bot, the webhook records it as a draft and acknowledges at once, and a job converts the links and shows the preview with review buttons. What happens after a button is pressed is in [sequence-review-and-publish.md](sequence-review-and-publish.md).
+The primary flow, first half (ADR-0001, ADR-0006): the operator forwards a post to the bot, the webhook records it as a draft and acknowledges at once, and a job converts the links and posts the draft in the operator's master channel with review buttons, or holds it when they have no usable master channel. What happens after a button is pressed is in [sequence-review-and-publish.md](sequence-review-and-publish.md).
 
 ## Webhook: record the forward
 
@@ -75,12 +75,16 @@ sequenceDiagram
     participant TG as Telegram Bot API
     participant Web as Link targets (HTTP)
     participant Daraz as Daraz affiliate dashboard
+    participant MC as Master channel
     actor Op as Operator
 
     Jobs->>DB: SELECT draft FOR UPDATE (must be converting)
-    Jobs->>TG: sendMessage "Converting…"
-    TG-->>Op: Acknowledgement in the operator chat
-    Jobs->>DB: UPDATE drafts SET ack_message_id
+    Jobs->>DB: SELECT master_channels (the operator's, status ok)
+    opt A usable master channel
+        Jobs->>TG: sendMessage "Converting…"
+        TG-->>MC: Acknowledgement
+        Jobs->>DB: UPDATE drafts SET review_chat_id, ack_message_id
+    end
 
     Note over Jobs,Web: process_links: find every link and classify it
     loop Each short or unknown link, concurrently
@@ -117,24 +121,98 @@ sequenceDiagram
     end
 
     Jobs->>DB: SELECT draft FOR UPDATE, SELECT link_results
-    alt Auto mode, clean, and never shown
-        Note over Jobs: Publishes without review. See sequence-listening.md.
+    alt No usable master channel (none set, or its status is not ok)
+        Jobs->>DB: UPDATE drafts SET status held
+        Jobs->>DB: UPDATE users SET master_channel_alerted_at (only if it was null)
+        opt First held draft of this outage
+            Jobs->>Jobs: defer master_channel_alert
+            TG-->>Op: "⚠ Drafts are waiting…" in the operator chat
+        end
+    else Auto mode, clean, and never shown
+        Note over Jobs: Publishes without review: the publish job posts it in the master channel. See sequence-listening.md.
     else Goes to review
         Jobs->>TG: sendMessage, a media send or sendMediaGroup (the converted post)
-        TG-->>Op: Preview
-        Jobs->>DB: UPDATE drafts SET preview_message_ids, publishable_content
-        Jobs->>TG: sendMessage (link summary with review buttons)
-        TG-->>Op: Summary: Publish now and Reject, or Retry, Publish anyway and Reject when links failed
-        Jobs->>DB: UPDATE drafts SET summary_message_id
-        Jobs->>TG: deleteMessage (the acknowledgement)
-        Jobs->>DB: UPDATE drafts SET status ready
+        alt The bot can't post there (removed, rights lost, channel gone)
+            Jobs->>DB: UPDATE master_channels SET status, UPDATE drafts SET status held
+            Note over Jobs: Alerted once, as above
+        else Posted
+            TG-->>MC: The draft's post
+            Jobs->>DB: UPDATE drafts SET preview_message_ids, publishable_content
+            Jobs->>TG: sendMessage (link summary with review buttons)
+            TG-->>MC: Summary: Publish now and Reject, or Retry, Publish anyway and Reject when links failed
+            Jobs->>DB: UPDATE drafts SET summary_message_id
+            Jobs->>TG: deleteMessage (the acknowledgement)
+            Jobs->>DB: UPDATE drafts SET status ready
+        end
     end
+```
+
+## Held drafts are released
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Op as Operator
+    participant API as Portal API / tick
+    participant DB as PostgreSQL
+    participant Jobs as Job queue
+    participant TG as Telegram Bot API
+
+    alt The operator sets a master channel, or presses Re-verify
+        Op->>API: PUT /api/master-channel, or POST /api/master-channel/verify
+    else The scheduled check
+        API->>DB: SELECT master_channels not ok that have held drafts
+    end
+    API->>TG: getChat, getChatMember (may the bot post?)
+    API->>DB: UPDATE master_channels SET status
+    opt Status ok
+        API->>DB: SELECT held drafts FOR UPDATE, oldest first
+        loop Each held draft
+            alt Older than the operator's catch-up window
+                API->>DB: DELETE the draft
+            else Recent
+                API->>DB: UPDATE drafts SET status converting
+                API->>Jobs: defer send_preview
+            end
+        end
+        API->>DB: UPDATE users SET master_channel_alerted_at = null
+        opt Some were deleted
+            API->>Jobs: defer held_drafts_note
+            TG-->>Op: "…skipped N drafts held longer than M min." in the operator chat
+        end
+    end
+```
+
+## A post edited in the master channel
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Ed as Operator, or an admin who may edit
+    participant TG as Telegram Bot API
+    participant API as Backend webhook
+    participant DB as PostgreSQL
+    participant Jobs as Job queue
+
+    Ed->>TG: Edit a draft's post in the master channel
+    TG->>API: POST /telegram/webhook (edited_channel_post: the post as it is now)
+    API->>DB: SELECT draft by review_chat_id and preview_message_ids FOR UPDATE
+    alt No such draft, not ready, or nothing changed
+        Note over API: Ignored
+    else A waiting draft
+        API->>DB: UPDATE drafts SET publishable_content (as edited), hand_edited
+        API->>Jobs: defer redraw_summary (one waiting per draft)
+        Jobs->>TG: editMessageText (summary: "Edited by hand", Publish now and Reject)
+    end
+    API-->>TG: 200 ok
 ```
 
 ## Notes
 
-- Source: `backend/app/telegram/webhook.py`, `backend/app/drafts.py`, `backend/app/albums.py`, `backend/app/review.py`, `backend/app/links/drafts.py`, `backend/app/links/pipeline.py`, `backend/app/links/conversion.py`, `backend/app/links/daraz.py`.
+- Source: `backend/app/master_channel.py`, `backend/app/telegram/webhook.py`, `backend/app/drafts.py`, `backend/app/albums.py`, `backend/app/review.py`, `backend/app/links/drafts.py`, `backend/app/links/pipeline.py`, `backend/app/links/conversion.py`, `backend/app/links/daraz.py`.
 - The webhook does no slow work. Everything that calls Telegram or a merchant runs in a job, in the worker inside the same web process.
-- Each step of `send_preview` is committed as it finishes, so a retried job does not send the preview or summary twice.
+- Each step of `send_preview` is committed as it finishes, so a retried job does not send the post or summary twice.
+- A draft's review chat is fixed when it is first posted. Drafts shown in the operator chat before master channels keep it and are reviewed there; no new draft is.
+- Telegram does not say who edited a channel post, and does not report deletions.
 - A failed link is published with its clean URL (no affiliate credit) unless the operator retries it.
 - Simplified: the album path's dedup and row locking, and the job retry policy (transient Telegram errors with backoff, at most 3 retries), are not drawn. Daraz is the only merchant adapter in the code today.

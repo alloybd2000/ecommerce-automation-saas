@@ -167,6 +167,11 @@ docker compose run --rm \
 The secret must match Render's. Telegram sends it with every update, and the backend
 refuses updates without it.
 
+This command also tells Telegram which kinds of update to send. **Run it again after
+deploying a version that handles a new kind.** The master channel release added edits to
+channel posts: until the webhook is registered again, editing a draft's post in the
+master channel does nothing, with no error anywhere.
+
 > **Warning.** A bot has one webhook. `docker compose --profile tunnel up` (or
 > `COMPOSE_PROFILES=tunnel` in `.env`) points it back at your ngrok tunnel, and production
 > then stops getting updates. Use a separate bot for local development, or run this step
@@ -188,8 +193,13 @@ refuses updates without it.
    reloading logs you out, the session cookie isn't surviving the rewrite (see
    Troubleshooting).
 
+4. Set your **master channel**: create a private channel, add the bot as an admin with
+   **Post messages**, and enter its chat ID in the portal's **Master channel** card
+   ([user manual](user-manual.md), B2). Until you do, every draft waits and the bot tells
+   you so once.
+
 After that, other operators request access from the login page, and you approve them in
-Telegram ([user manual](user-manual.md), A5).
+Telegram ([user manual](user-manual.md), A5). Each of them sets their own master channel.
 
 ## 8. Schedule the tick (cron-job.org)
 
@@ -210,14 +220,30 @@ match. Move it to every minute once scheduled posts exist (ADR-0002).
 
 These come from ticket 12:
 
-- [ ] Forward a post to the bot: the draft preview arrives in your chat.
+- [ ] Forward a post to the bot: the draft appears in your master channel, with its
+      review buttons under it.
 - [ ] A Telegram account that isn't allowlisted messages the bot: no reply.
 - [ ] Wait until the backend sleeps (about 15 minutes idle), then forward a post: the
-      preview still arrives, 30–60 s late.
+      draft still arrives, 30–60 s late.
 - [ ] In the portal, connect Daraz (paste cookies, then **Test connection**) and add a
       destination channel. Both should show their status.
 
 ## Later deploys
+
+### Upgrading to master channels
+
+The release that adds the master channel (ADR-0006) needs two steps right after it is
+deployed, in this order:
+
+1. **Register the webhook again** (step 6), so that Telegram sends edits to channel posts.
+2. **Each operator sets their master channel** in the portal (user manual, B2).
+
+Between the deploy and step 2, new drafts are held, not lost: the operator gets one
+"⚠ Drafts are waiting" alert, and the drafts are posted once the master channel is set,
+except those older than the catch-up window (30 minutes by default). Previews that were
+already in an operator's chat with the bot keep their working buttons.
+
+### Routine deploys
 
 - **Code:** Render auto-deploys the backend and the portal on every push to the deployed
   branch. The backend runs any new migrations as it starts.
@@ -247,6 +273,8 @@ These come from ticket 12:
 | The bot gets no updates | Check the webhook with `curl https://api.telegram.org/bot<token>/getWebhookInfo`. Its `url` must be `<backend>/telegram/webhook`. If `last_error_message` mentions 401 or 403, the secret doesn't match (step 6). |
 | Daraz expiry is never detected | The cron isn't running, or `TICK_SECRET` doesn't match (step 8). |
 | The portal's Listener card says the server can't connect Telegram accounts yet | `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` aren't set (step 3). |
+| Nothing appears in the master channel, and the bot says "Drafts are waiting" | The operator has no master channel, or the bot was removed from it or lost **Post messages**. `/health` lists each operator's master channel status. See the user manual, B2. |
+| A post edited in the master channel is published unedited | The webhook was registered before edits were supported: run step 6 again. Or Publish now was pressed before "Edited by hand" appeared. |
 | Posts in listened channels arrive late or not at all | The backend slept and the listener lost its connection. See "Listening needs a plan that never sleeps". |
-| The first preview of the day is slow | Normal on the free plan: the backend was asleep. Telegram retries, so the post isn't lost. |
+| The first draft of the day is slow | Normal on the free plan: the backend was asleep. Telegram retries, so the post isn't lost. |
 | Supabase says the project is paused | Free projects pause after a long period without activity. Resume it in the Supabase dashboard. |

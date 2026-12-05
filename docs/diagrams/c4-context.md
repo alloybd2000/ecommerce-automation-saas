@@ -20,7 +20,7 @@ C4Context
     Rel(operator, telegram, "Forwards posts to the bot, reviews drafts, logs in")
     Rel(owner, telegram, "Approves or declines access requests")
     Rel(telegram, system, "Delivers bot updates", "HTTPS webhook")
-    Rel(system, telegram, "Sends previews, publishes posts, reads listened channels", "HTTPS, MTProto")
+    Rel(system, telegram, "Posts drafts for review, publishes posts, reads listened channels", "HTTPS, MTProto")
     Rel(system, daraz, "Generates affiliate links and checks sessions as the operator", "HTTPS")
     Rel(system, web, "Follows redirects to see where a link leads", "HTTPS")
     Rel(cron, system, "Triggers timed work", "HTTPS POST /tick")
@@ -32,7 +32,7 @@ C4Context
 
 - Source: `backend/app/main.py`, `backend/app/config.py`, `backend/app/links/daraz.py`, `backend/app/links/expander.py`, `backend/app/tick.py`, `docs/deployment-render.md`.
 - Telegram is drawn as one system. The code reaches it three ways: the Bot API over HTTPS (`app/telegram/client.py`), operators' own accounts over MTProto with Telethon (`app/listener/`), and the Login Widget in the browser, whose signed data the backend verifies without calling Telegram. The container diagram splits these.
-- The operator's main working surface is Telegram, not the portal: forwarding, previews and review buttons all happen in their chat with the bot. The portal is for setup.
+- The operator's main working surface is Telegram, not the portal: posts are forwarded to the bot, and drafts are reviewed with buttons in their private master channel. The portal is for setup.
 - The system owner is one fixed Telegram account (`OWNER_TELEGRAM_ID`). They also run the operational CLI (`python -m app.cli`), which is not drawn.
 - Daraz is the only merchant adapter in the code. There is no email, payment or object-storage integration.
 - The cron is cron-job.org in the Render deployment and a small curl container in `backend/compose.prod.yml`.

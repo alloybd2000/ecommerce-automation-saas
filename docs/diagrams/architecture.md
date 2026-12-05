@@ -70,7 +70,7 @@ flowchart TB
     LISTENER --> VAULT
 
     API -->|"channel checks"| TGCLIENT
-    WORKER -->|"previews, publishing, alerts"| TGCLIENT
+    WORKER -->|"drafts for review, publishing, alerts"| TGCLIENT
     API -->|"test connection"| MERCHANT
     WORKER -->|"convert links, session checks"| MERCHANT
     WORKER --> EXPANDER

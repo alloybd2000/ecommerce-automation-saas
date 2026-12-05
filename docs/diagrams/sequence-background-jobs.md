@@ -84,7 +84,7 @@ sequenceDiagram
 ## Notes
 
 - Source: `backend/app/main.py`, `backend/app/tick.py`, `backend/app/jobs.py`, `backend/app/expiry.py`, `backend/app/listener/expiry.py`, `backend/app/publishing.py`, `docs/deployment-render.md`.
-- Job types registered in the code: `send_preview`, `flush_album`, `publish`, `auto_result`, `answer_button`, `edit_message`, `check_connection`, `expiry_alert`, `listener_expiry_alert`, `skipped_while_expired_note`, `catch_up_note`, `delete_listener_forward`, `access_request_alert`.
+- Job types registered in the code: `send_preview`, `flush_album`, `publish`, `auto_result`, `answer_button`, `edit_message`, `check_connection`, `expiry_alert`, `listener_expiry_alert`, `skipped_while_expired_note`, `catch_up_note`, `delete_listener_forward`, `access_request_alert`, `master_channel_alert`, `held_drafts_note`, `redraw_summary`.
 - Retry policy shared by the jobs: transient Telegram errors (network, 5xx, and 429 after Telegram's `retry_after`) retry with exponential backoff, at most 3 times; permanent errors fail at once. `publish` retries every error, because it never sends twice.
 - Most jobs are deferred with a queueing lock (per draft, connection or operator), so a redelivered webhook or a second tick does not queue a duplicate.
 - The alert is sent and then recorded, under a row lock: two alert jobs for one expiry send once, and a crash between the two steps sends it again.

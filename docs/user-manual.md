@@ -1,10 +1,11 @@
 # User manual: onboarding the Telegram bot
 
-This manual covers what works so far, through sprint 2. It has two parts:
+This manual covers what works so far, through sprint 2 and the master channel. It has two
+parts:
 
 - **Part A, for the system owner:** create the bot and connect it to the system.
-- **Part B, for the operator:** log in to the portal, forward posts to the bot, and have
-  the system listen to channels for you.
+- **Part B, for the operator:** log in to the portal, set your master channel, forward
+  posts to the bot, and have the system listen to channels for you.
 
 When one person does both, follow Part A and then Part B.
 
@@ -13,17 +14,20 @@ When one person does both, follow Part A and then Part B.
 | You can… | Status |
 | --- | --- |
 | Log in to the portal with your Telegram account, see your name, and log out | Works |
-| Forward a post to the bot and get a **draft preview** back in the operator chat (text, formatting, links and a photo, video, animation, document or audio) | Works |
+| Set a private **master channel** where the bot posts every draft and you review it | Works in tests; the live check is master channel ticket 07 |
+| Forward a post to the bot and get a **draft** in your master channel (text, formatting, links and a photo, video, animation, document or audio) | Works |
 | Rely on the bot ignoring strangers: anyone who isn't an allowlisted operator gets no reply | Works |
 | Convert Daraz links into your affiliate links | Works in tests; live conversion waits for ticket 02 to capture Daraz's real link generator request |
 | Publish a draft to your destination channels with Publish / Reject buttons | Works |
+| Edit a waiting draft's post in the master channel and have the edited version published | Works in tests; the live check is master channel ticket 07 |
 | Get one alert in the operator chat when your Daraz connection expires | Works in tests; the live 6-hourly check waits for ticket 02 to capture a real Daraz request for it |
 | Forward albums (several photos in one post) and posts with buttons | Works |
 | Connect a Telegram account as your **listener** and choose **listened channels**, so deal posts reach the bot without you forwarding them | Works in tests; the live check on always-on hosting is sprint 2 ticket 10 |
 | Choose an **approval mode** per listened channel and for your own forwards: review each draft, or auto-publish clean ones | Works |
 | Cap auto-publishing with an hourly **auto-publish limit**, and catch up on posts missed during a restart | Works |
 
-A preview shows the post exactly as it will be published, with your affiliate links in it.
+A draft's post in your master channel shows it exactly as it will be published, with your
+affiliate links in it.
 
 ---
 
@@ -54,7 +58,7 @@ Copy `backend/.env.example` to `backend/.env` and set:
 | `NGROK_AUTHTOKEN` | From the ngrok dashboard → **Your Authtoken** |
 | `TICK_SECRET` | Any long random string, made the same way as the webhook secret. The 6-hourly check (A6) sends it. |
 | `CREDENTIALS_MASTER_KEY` | Encrypts operators' Daraz cookies and listener accounts: `python3 -c "import base64, os; print(base64.b64encode(os.urandom(32)).decode())"`. Changing it later means operators paste their cookies again and reconnect their listener account. |
-| `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Only for listening (B5). Create a Telegram application at <https://my.telegram.org> → **API development tools**, under your own account, and copy its ID and hash. One application serves every operator. Without them, operators can't connect a listener account. |
+| `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` | Only for listening (B6). Create a Telegram application at <https://my.telegram.org> → **API development tools**, under your own account, and copy its ID and hash. One application serves every operator. Without them, operators can't connect a listener account. |
 
 ### A3. Start the system
 
@@ -127,7 +131,7 @@ Treat the job like the settings file: the header holds a secret.
 1. Open `<public address>` in your browser. ngrok's free plan first shows a "You are
    about to visit…" page; click **Visit Site**.
 2. Click **Log in with Telegram** and confirm in the Telegram popup or app. Allow the bot
-   to message you when asked: it sends your previews and alerts that way.
+   to message you when asked: it sends your alerts that way.
 3. The portal shows **Logged in as \<your name\>**.
 
 Your session lasts 30 days, and closing the browser doesn't end it. Click **Log out**
@@ -139,33 +143,75 @@ follows your device's setting, and the browser remembers your choice.
 Your first login also **links you to the bot**. Until you've logged in once, the bot
 ignores your messages.
 
-### B2. Forward a post to the bot
+### B2. Set your master channel
+
+Your **master channel** is a private Telegram channel of your own. The bot posts every
+draft there, and that is where you review it. Nothing reaches your destination channels
+without passing through it. You need one before anything else works: without it your
+drafts wait (see "When drafts are waiting" below).
+
+1. In Telegram, create a **private** channel, for example "Deals staging". Only you, and
+   anyone you choose to add, should be in it: its readers would see every draft, reviewed
+   or not.
+2. Add the bot to the channel as an **admin** with **Post messages**.
+3. In the portal, under **Master channel**, enter the channel's chat ID (such as
+   `-1001234567890`) and click **Set master channel**. A private channel has no
+   @username; its chat ID is the number after `-100` in the link of any of its posts
+   (`t.me/c/1234567890/5` → `-1001234567890`).
+4. The card shows the channel with status **OK**.
+
+The master channel can't be one of your destination channels, and it can't be a channel
+you listen to (B7). You have one at a time: **Replace** swaps it for another channel, and
+drafts already posted in the old one stay there and can still be decided there.
+
+**Who can do what there.** Anyone in the channel can read the drafts. Only you can press
+the buttons: a press by anyone else is refused. Anyone you give the admin right **Edit
+messages of others** can edit a waiting draft's post, and the edit is what gets published
+(B5).
+
+**When drafts are waiting.** If you have no master channel, or the bot can no longer post
+in it (it was removed, or lost **Post messages**), drafts are **held**: converted and
+kept, with nothing shown anywhere. The bot sends you **one alert** in the operator chat,
+"⚠ Drafts are waiting: …", and the Master channel card says how many are waiting.
+
+- No master channel: set one (steps 1–3).
+- The bot can't post in it: make the bot an admin with **Post messages** again, then
+  click **Re-verify** in the card. The system also looks again by itself at each scheduled
+  check (A6: every 6 hours).
+
+Once it works, the held drafts are posted in order and you review them as usual. Drafts
+older than your **catch-up window** (B8; 30 minutes to start with) are skipped, and one
+line tells you how many: "Your master channel is working again; skipped 3 drafts held
+longer than 30 min." The age counts from when the post was forwarded or picked up.
+
+### B3. Forward a post to the bot
 
 1. In Telegram, open the bot and press **Start**. The bot doesn't reply to `/start`; it
    only reacts to forwarded posts.
 2. In a channel or group (a **source channel**), long-press a post → **Forward** → choose
    the bot.
-3. The bot answers **Converting…** at once. Within a few seconds that message makes way
-   for the **draft preview**: the same text, formatting and media, with every Daraz link
-   (shown in the text, behind text, or in a button) replaced by your affiliate link, at the
-   same place, exactly as it would be published. Under it comes the **review summary**
-   (B4).
+3. The bot doesn't answer in your chat with it. In your **master channel** (B2),
+   **Converting…** appears at once. Within a few seconds it makes way for the **draft**:
+   the same text, formatting and media, with every Daraz link (shown in the text, behind
+   text, or in a button) replaced by your affiliate link, at the same place, exactly as
+   it would be published. Under it comes the **review summary** (B5).
 
-If you set **Posts you forward by hand** to *Auto-publish when clean* (B7), a clean draft
-skips the preview: it is published at once and you get one result line instead.
+If you set **Posts you forward by hand** to *Auto-publish when clean* (B8), a clean draft
+doesn't wait for you: it is posted in the master channel and published at once, with a
+result line under it.
 
 What the bot does with other messages:
 
 | You send | The bot |
 | --- | --- |
-| A forwarded text post, or one with a photo, video, animation, document or audio | Sends the draft preview back |
+| A forwarded text post, or one with a photo, video, animation, document or audio | Posts the draft in your master channel |
 | A typed message or a command (not a forward) | Ignores it |
 | A forwarded sticker, voice note, video note or poll | Ignores it (not supported yet) |
 | A forward from a channel with "Restrict saving content" on | Telegram doesn't allow forwarding it |
 
 Forwarding the same post again on purpose (a **re-forward**) creates a new draft.
 
-### B3. Connect Daraz
+### B4. Connect Daraz
 
 The system makes affiliate links through your Daraz affiliate dashboard, logged in as
 you. To give it that access:
@@ -193,21 +239,59 @@ The portal shows when the connection was last checked and when it was found expi
 Treat the exported cookies like your password: they let anyone holding them act as you in
 the dashboard. Paste them only into the portal.
 
-### B4. Review a draft
+### B5. Review a draft
 
-The review summary lists the post's Daraz links and says how converting them went:
+You review a draft where it is posted, in your master channel. The review summary under
+the post lists its Daraz links and says how converting them went:
 
 | The summary says | Buttons | What happens |
 | --- | --- | --- |
 | `Daraz ×2 ✓` | **Publish now**, **Reject** | Every Daraz link is your affiliate link. |
-| `⚠ 1 of 2 links failed: <reason>` | **Retry**, **Publish anyway**, **Reject** | Failed links show their clean URL (tracking and other affiliates' codes removed), which earns nothing. **Retry** converts only the failed links again, after you've fixed the cause (for example pasted fresh cookies, B3); the preview and summary update in place. **Publish anyway** publishes them with the clean URL. |
+| `⚠ 1 of 2 links failed: <reason>` | **Retry**, **Publish anyway**, **Reject** | Failed links show their clean URL (tracking and other affiliates' codes removed), which earns nothing. **Retry** converts only the failed links again, after you've fixed the cause (for example pasted fresh cookies, B4); the post and summary update in place. **Publish anyway** publishes them with the clean URL. |
 | `ℹ No Daraz links found — publishing earns nothing` | **Publish now**, **Reject** | The post is published as it is. |
+
+While publishing, the summary shows progress, and then the result for each destination
+channel (`✓` sent, `✗` failed with the reason, `?` may have gone out: check the channel).
+**Reject** changes it to "Rejected". Either way the post stays in the master channel with
+its outcome, so the channel is a record of what came in and what happened to it.
+
+**Editing a draft before you publish it.** While a draft waits for your decision, you can
+edit its post in the master channel, as you edit any channel post in Telegram: the text
+or caption, its formatting, or replace the photo or video. The edited post is what gets
+published.
+
+1. Edit the post in the master channel.
+2. Wait for the summary under it to change to "✏️ Edited by hand: it will be published
+   exactly as it is now." That line means the system has your edit. If you press
+   **Publish now** before it appears, the version before the edit may go out.
+3. Press **Publish now**.
+
+What to know about editing:
+
+- **Exactly as written.** Nothing is converted again. A link you paste in goes out as
+  pasted, so paste an affiliate link if it should earn. A failed link you leave in the
+  post goes out as it stands.
+- **Failed links.** Once you edit a draft, **Retry** and **Publish anyway** are replaced
+  by **Publish now** and **Reject**: you have taken over the post. This is a way to fix a
+  link that keeps failing, by pasting a working one or deleting it.
+- **Albums.** Each photo or video of an album can be replaced on its own. The album's
+  caption is the first item's; a caption added to another item is not published.
+- **Buttons.** A post's link buttons can't be edited in Telegram and go out as converted.
+- **Deleting is not rejecting.** Telegram doesn't tell the bot when a post is deleted. If
+  you delete a draft's post, or one item of an album, the draft still has it. Use
+  **Reject** to drop a draft.
+- **Only while it waits.** An edit after the draft is published or rejected changes
+  nothing. An auto-published draft leaves the master channel within seconds, so it can't
+  be edited.
+- **Anyone with edit rights can edit.** Telegram doesn't say who edited a post, so an
+  admin you gave **Edit messages of others** can change a waiting draft. Publishing still
+  takes your own press.
 
 Each product's affiliate link is kept for 7 days and reused, so forwarding the same
 product again doesn't ask Daraz again. Calls to Daraz are spaced 1–2 seconds apart, so a
 post with many new products takes a few seconds longer.
 
-### B5. Connect a listener account
+### B6. Connect a listener account
 
 Listening lets the system pick up deal posts for you. You connect a Telegram account, the
 **listener**, and the system reads the channels that account is in and forwards their deal
@@ -234,7 +318,7 @@ The account's login is stored encrypted and is never shown again. **Disconnect &
 logs the account out of Telegram and deletes it from the system; the portal asks once
 more before it does.
 
-Nothing is forwarded until you switch listening on for a channel (B6).
+Nothing is forwarded until you switch listening on for a channel (B7).
 
 **When the listener stops working.** If Telegram ends the account's login (you removed
 it under Telegram's **Devices**, or Telegram limited or banned the account), the status
@@ -243,10 +327,11 @@ connection (…) stopped working: … Reconnect it in the portal → Listener." 
 in the Listener card (steps 1–3) and listening resumes. A dropped network connection is
 not an expiry: the listener reconnects on its own.
 
-### B6. Choose listened channels
+### B7. Choose listened channels
 
 Once the listener is connected, the Listener card lists **the channels and groups that
-account is in**. Private chats and your own destination channels are never listed.
+account is in**. Private chats, your own destination channels and your master channel are
+never listed.
 Joined a new channel in Telegram? Click **Refresh**.
 
 Each row shows:
@@ -257,32 +342,33 @@ Each row shows:
 | **Group** | The chat is a group, not a channel. Groups can be listened to as well. |
 | **Not joined** | The account has left this chat. It can't be listened to until the account joins again. |
 | The switch | Listening on or off for this chat. |
-| The dropdown | The chat's **approval mode** (B7). A chat starts at *Manual*. |
+| The dropdown | The chat's **approval mode** (B8). A chat starts at *Manual*. |
 
 When listening is on for a chat:
 
 - Only posts with a Daraz link are forwarded to the bot. Everything else is left alone,
   and so are the bot's own posts.
 - Listening starts with the next post. Older posts are not picked up.
-- Each picked-up post becomes a draft, as in B2. Its review summary starts with
+- Each picked-up post becomes a draft, as in B3. Its review summary starts with
   **From \<channel\>**, so you can tell it from a post you forwarded yourself.
 - The listener forwards the post into its own chat with the bot and removes that copy
-  once the bot has it. Previews and alerts always come to *your* chat with the bot.
+  once the bot has it. Drafts go to your master channel, and alerts to *your* chat with
+  the bot.
 - An album is picked up as one draft.
 
 Two limits come from Telegram: a channel with "Restrict saving content" on can't be
 forwarded, so listening to it picks nothing up; and a destination channel can't be a
-listened channel (registering one as a destination switches its listening off), so the
-system never republishes its own posts.
+listened channel (registering one as a destination switches its listening off), and
+neither can your master channel, so the system never republishes its own posts.
 
-### B7. Approval modes and publishing settings
+### B8. Approval modes and publishing settings
 
 An **approval mode** decides what happens to a draft once its links are converted:
 
 | Mode | What happens |
 | --- | --- |
-| **Manual** | You get the preview and the review summary, and decide with the buttons (B4). |
-| **Auto-publish when clean** | A **clean draft** is published to all your destination channels at once, with no preview. Anything else waits for your review, as in Manual. |
+| **Manual** | The draft is posted in your master channel with the review summary, and you decide with the buttons (B5). |
+| **Auto-publish when clean** | A **clean draft** is posted in your master channel and published to all your destination channels at once, with a result line under it and no buttons. Anything else waits for your review, as in Manual. |
 
 A draft is **clean** when none of its Daraz links failed and its text fits Telegram's
 limit (1,024 characters for a post with a photo or video, 4,096 without). An auto draft
@@ -303,32 +389,45 @@ The **Publishing settings** card also has:
 | **Catch-up window (minutes)** | After a restart, the listener picks up the posts it missed in each listened channel, but only those at most this old. 1–1440, 30 to start with. |
 | **Auto-publish limit (per hour)** | At most this many drafts auto-publish in any hour. Over it, drafts wait for your review, with a note saying so. 1–10000, 200 to start with; leave it empty for no limit. |
 
-**What the bot's lines mean.** With listening and auto-publish on, the bot sends a few
-short lines that are not previews:
+**What the bot's lines mean.** Under a post in the master channel:
+
+| The line says | Meaning |
+| --- | --- |
+| `Publishing to 4 channels…` | The draft is being published. |
+| `✅ Auto-published <first line of the post> from <channel> → 4/4 channels` | A clean draft was auto-published to every destination channel. "from your forward" means you forwarded it yourself. |
+| A result with `✓`, `✗` or `?` per channel | A draft did not reach every channel. `?` means the post may have gone out; check the channel. |
+| A review summary starting `Auto-publish limit reached (200/h)` | The hourly limit was reached, so this draft waits for your review. |
+| `✏️ Edited by hand: it will be published exactly as it is now.` | Someone edited the post, and the system has the edit (B5). |
+
+With the master channel muted in Telegram, an auto-published post doesn't notify you.
+
+In the operator chat (your chat with the bot), which now only gets alerts and notes:
 
 | The bot says | Meaning |
 | --- | --- |
-| `✅ Auto-published <first line of the post> from <channel> → 4/4 channels` | A clean draft was auto-published to every destination channel. "from your forward" means you forwarded it yourself. |
-| A preview, then a result with `✓`, `✗` or `?` per channel | An auto-published draft did not reach every channel. `?` means the post may have gone out; check the channel. |
-| A review summary starting `Auto-publish limit reached (200/h)` | The hourly limit was reached, so this draft waits for your review. |
+| `⚠ Drafts are waiting: …` | You have no master channel, or the bot can't post in it (B2). |
+| `Your master channel is working again; skipped 3 drafts held longer than 30 min.` | Held drafts older than the catch-up window were not posted (B2). |
 | `Listener was offline about 2 h; skipped 3 posts older than 30 min.` | After a restart, some missed deal posts were older than the catch-up window and were not picked up. |
-| `Skipped 3 Daraz posts from listened channels while your Daraz connection was expired.` | While Daraz was expired (B3), listened Daraz posts were skipped instead of becoming drafts with failed links. You get this once Daraz works again. |
+| `Skipped 3 Daraz posts from listened channels while your Daraz connection was expired.` | While Daraz was expired (B4), listened Daraz posts were skipped instead of becoming drafts with failed links. You get this once Daraz works again. |
 
-### B8. If the bot doesn't reply
+### B9. If the bot doesn't reply
 
 | Symptom | Likely cause and fix |
 | --- | --- |
-| No preview at all | You haven't logged in to the portal yet (B1), or you aren't allowlisted (A5). |
-| No preview, and you're logged in | The system may be stopped, or its public address may have changed. The system owner runs A3 again and checks `docker compose logs backend`. |
-| The first preview after a while is slow | The system was waking up. Telegram keeps retrying, so the forward isn't lost. |
+| Nothing appears in the master channel, and the bot says "⚠ Drafts are waiting" | You have no master channel, or the bot can't post in it. Follow B2, "When drafts are waiting". |
+| Nothing appears anywhere | You haven't logged in to the portal yet (B1), or you aren't allowlisted (A5). |
+| Nothing appears, and you're logged in with a working master channel | The system may be stopped, or its public address may have changed. The system owner runs A3 again and checks `docker compose logs backend`. |
+| The first draft after a while is slow | The system was waking up. Telegram keeps retrying, so the forward isn't lost. |
+| You edited a post, but the old version was published | **Publish now** was pressed before "Edited by hand" appeared, or the bot's webhook was registered before edits were supported (the system owner runs A3 again, or `set-webhook`). |
+| Someone else in the master channel presses a button and gets "This isn't your draft." | Only the operator can publish or reject. |
 | The portal says "This Telegram account isn't allowed to use the portal yet" | Request access on the login page, then log in again once the system owner approves it (A5). |
 | The Telegram login popup says "Bot domain invalid" | The login domain isn't registered, or doesn't match the address you opened. The system owner does A4. |
 | The portal says "The Telegram login couldn't be verified" | Try again. Each login can only be used once and must be completed within an hour. |
-| Every Daraz link fails with "connection expired" | Your Daraz connection expired. Paste fresh cookies (B3), then press **Retry**. |
+| Every Daraz link fails with "connection expired" | Your Daraz connection expired. Paste fresh cookies (B4), then press **Retry**. |
 | The Listener card says the server can't connect Telegram accounts yet | The system owner hasn't set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` (A2). |
 | The Listener card says the account belongs to another operator | That Telegram account is already someone's listener or their own login. Connect a different one. |
 | A listened channel's posts don't arrive | Check that the switch is on, that the post has a Daraz link, and that the Listener status is **Active** with a recent **Last post received**. A channel with "Restrict saving content" can't be listened to. |
-| A listened channel set to Auto still asks for review | The draft wasn't clean (a failed link or text too long), you have no destination channel, or the auto-publish limit was reached (B7). |
+| A listened channel set to Auto still asks for review | The draft wasn't clean (a failed link or text too long), you have no destination channel, or the auto-publish limit was reached (B8). |
 
 ---
 

@@ -102,7 +102,10 @@ up, a one-shot `telegram-webhook` service points the bot's webhook at it.
    `something.ngrok-free.dev`, no `https://`). A bot has one login domain at a time.
 6. Open the tunnel URL, click **Log in with Telegram** and confirm in Telegram. Your first
    login creates your operator account and links you to the bot; the portal shows your name.
-7. Forward any post (text or photo) to your bot: the preview comes back in the chat.
+7. Set your master channel: create a private channel, add the bot as an admin with
+   **Post messages**, and enter its chat ID in the portal's **Master channel** card
+   (`docs/user-manual.md`, B2).
+8. Forward any post (text or photo) to your bot: the draft appears in your master channel.
    A message from another Telegram account gets no reply, and neither do forwards from an
    allowlisted account that has never logged in.
 8. `docker compose exec backend python -m app.cli check-listen-notify` confirms the job
