@@ -12,6 +12,7 @@ from app.listener import pickups
 from app.log import log_context
 from app.telegram.updates import (
     button_press,
+    edited_channel_post,
     forwarded_content,
     is_forward,
     media_group_id,
@@ -43,6 +44,11 @@ async def telegram_webhook(
                 )
             else:
                 await review.handle_press(session, request.app.state.jobs, press)
+        return {"ok": True}
+    edited = edited_channel_post(update) if isinstance(update, dict) else None
+    if edited is not None:
+        async with request.app.state.sessionmaker() as session:
+            await review.handle_edit(session, request.app.state.jobs, edited)
         return {"ok": True}
     incoming = private_message(update) if isinstance(update, dict) else None
     if incoming is None:

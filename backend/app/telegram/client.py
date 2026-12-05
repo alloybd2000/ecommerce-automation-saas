@@ -190,7 +190,8 @@ class TelegramClient:
             {
                 "url": url,
                 "secret_token": secret_token,
-                "allowed_updates": ["message", "callback_query"],
+                # Edits in a channel: a draft's post edited in the master channel.
+                "allowed_updates": ["message", "callback_query", "edited_channel_post"],
             },
         )
 

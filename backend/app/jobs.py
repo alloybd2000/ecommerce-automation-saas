@@ -150,6 +150,14 @@ class Jobs:
                 "auto_result", queueing_lock=f"auto_result:{draft_id}:{step}"
             ).defer_async(draft_id=str(draft_id), chat_id=chat_id, text=text, content=content)
 
+    async def defer_redraw_summary(self, draft_id: uuid.UUID) -> None:
+        """Show a waiting draft's review summary as it stands now (one waiting redraw
+        per draft: several edits in a row redraw once)."""
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "redraw_summary", queueing_lock=f"redraw_summary:{draft_id}"
+            ).defer_async(draft_id=str(draft_id))
+
     async def defer_edit_message(self, chat_id: int, message_id: int, text: str) -> None:
         await self._app.configure_task("edit_message").defer_async(
             chat_id=chat_id, message_id=message_id, text=text

@@ -127,6 +127,9 @@ class Draft(Base):
     auto_published_from: Mapped[str | None] = mapped_column(String(255))
     # A line for the top of the review summary: why an auto draft waits for review.
     review_note: Mapped[str | None] = mapped_column(String(255))
+    # Someone edited the draft's post in the master channel while it waited: the edited
+    # post (`publishable_content`) is published as it is, and its links aren't retried.
+    hand_edited: Mapped[bool] = mapped_column(Boolean, server_default=false())
     # The message under the preview with the review buttons, edited with the result.
     summary_message_id: Mapped[int | None] = mapped_column(BigInteger)
     # "Converting…", sent when work on the draft starts; deleted once the preview is up.

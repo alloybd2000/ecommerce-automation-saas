@@ -29,6 +29,7 @@ A forwarded or listened post waiting to be converted, reviewed and published. It
 | `approval_mode` | varchar(32) | default `manual` | `ApprovalMode`, fixed when the draft is recorded |
 | `auto_published_from` | varchar(255) | null | Set when it starts auto-publishing: the source named in the result line |
 | `review_note` | varchar(255) | null | Why an auto draft is waiting for review |
+| `hand_edited` | boolean | default false | Someone edited the draft's post in the master channel while it waited: the edited post (`publishable_content`) is published as it is, and its failed links are no longer retried (`backend/app/review.py` `handle_edit`) |
 | `summary_message_id` | bigint | null | The message with the review buttons |
 | `ack_message_id` | bigint | null | The "Converting…" message, deleted once the preview is up |
 | `created_at` | timestamptz | default now | |

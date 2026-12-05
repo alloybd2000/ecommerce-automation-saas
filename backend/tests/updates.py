@@ -90,6 +90,50 @@ def button_press(
     }
 
 
+def edited_channel_post(
+    chat_id: int,
+    message_id: int,
+    *,
+    text: str | None = None,
+    entities: list[dict[str, Any]] | None = None,
+    photo_file_id: str | None = None,
+    video_file_id: str | None = None,
+    caption: str | None = None,
+    caption_entities: list[dict[str, Any]] | None = None,
+    media_group_id: str | None = None,
+    update_id: int | None = None,
+) -> dict[str, Any]:
+    """The update the bot gets when a post in a channel it administers is edited: the
+    whole post as it is now. A channel post has no sender: Telegram doesn't say who
+    edited it."""
+    message: dict[str, Any] = {
+        "message_id": message_id,
+        "date": 1764230400,
+        "edit_date": 1764230460,
+        "chat": {"id": chat_id, "type": "channel", "title": "Deals Staging"},
+    }
+    if text is not None:
+        message["text"] = text
+    if entities is not None:
+        message["entities"] = entities
+    if photo_file_id is not None:
+        message["photo"] = [
+            {"file_id": photo_file_id, "file_unique_id": "e", "width": 90, "height": 90}
+        ]
+    if video_file_id is not None:
+        message["video"] = {"file_id": video_file_id, "file_unique_id": "ev", "duration": 5}
+    if caption is not None:
+        message["caption"] = caption
+    if caption_entities is not None:
+        message["caption_entities"] = caption_entities
+    if media_group_id is not None:
+        message["media_group_id"] = media_group_id
+    return {
+        "update_id": update_id if update_id is not None else next(_update_ids),
+        "edited_channel_post": message,
+    }
+
+
 def forwarded_album(
     from_user_id: int,
     file_ids: list[str],

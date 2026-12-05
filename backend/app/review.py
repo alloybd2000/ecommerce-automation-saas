@@ -3,6 +3,7 @@ drafts shown there before master channels): the summary message under each post,
 buttons, and what pressing them does. A draft that can't be posted, because the operator
 has no usable master channel, is held (app.master_channel)."""
 
+import dataclasses
 import logging
 import uuid
 from collections.abc import Sequence
@@ -32,7 +33,7 @@ from app.models import Draft, ListenedChannel
 from app.publishing_settings import ApprovalMode
 from app.telegram import tasks as telegram_tasks
 from app.telegram.client import TelegramClient, TelegramError
-from app.telegram.updates import ButtonPress, ForwardedContent
+from app.telegram.updates import ButtonPress, EditedPost, ForwardedContent, forwarded_content
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ READY_SUMMARY = "Ready to publish to your destination channels."
 FAILED_SUMMARY = (
     "Retry, or publish anyway: failed links go out with their clean URLs, which earn nothing."
 )
+HAND_EDITED = "✏️ Edited by hand: it will be published exactly as it is now."
 
 
 def _button(text: str, action: str, draft_id: uuid.UUID) -> dict[str, str]:
@@ -254,11 +256,7 @@ async def _show(
         await session.commit()
         logger.info("preview updated")
         await session.refresh(draft, with_for_update=True)
-    lines = [
-        *([draft.review_note] if draft.review_note else []),
-        *await _picked_up_from(session, draft),
-        *link_summary(links, adapters),
-    ]
+    lines = [*await _heading(session, draft), *link_summary(links, adapters)]
     if draft.summary_message_id is not None and not await _edit_summary(
         telegram, draft, lines, failed_links=failed
     ):
@@ -338,6 +336,15 @@ async def _auto_publish(
     await jobs.defer_publish(draft.id)
     logger.info("auto-publishing")
     return True
+
+
+async def _heading(session: AsyncSession, draft: Draft) -> list[str]:
+    """The lines a review summary starts with: why an auto draft waits, and where the
+    draft came from."""
+    return [
+        *([draft.review_note] if draft.review_note else []),
+        *await _picked_up_from(session, draft),
+    ]
 
 
 async def _picked_up_from(session: AsyncSession, draft: Draft) -> list[str]:
@@ -431,7 +438,8 @@ async def _act(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> str:
             logger.info("publish approved")
             return PUBLISHING_NOTICE
         if action == RETRY:
-            if not await retry_failed_links(db, draft.id):
+            # A hand-edited draft goes out as edited: retrying would rewrite the post.
+            if draft.hand_edited or not await retry_failed_links(db, draft.id):
                 await db.rollback()
                 return NOTHING_TO_RETRY
             draft.status = drafts.DraftStatus.CONVERTING
@@ -447,3 +455,100 @@ async def _act(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> str:
         with log_context(status=drafts.DraftStatus.REJECTED):
             logger.info("draft finished")
         return REJECTED_NOTICE
+
+
+async def handle_edit(db: AsyncSession, jobs: Jobs, edited: EditedPost) -> None:
+    """Someone edited a post in a channel. If it is the post of a draft waiting for a
+    decision in its master channel, the draft will be published as edited (ADR-0006):
+    its text, formatting and media as they are now, with no link converted again and
+    nothing re-applied. It becomes a hand-edited draft, whose failed links are no longer
+    retried. Any other edit is ignored: of a draft being converted, published or gone, of
+    another message, or one that changes nothing (the bot's own redraw after a retry).
+
+    Telegram doesn't say who edited: whoever may edit posts in the master channel can.
+    Publishing still takes the operator's press."""
+    draft = await db.scalar(
+        select(Draft)
+        .where(
+            Draft.review_chat_id == edited.chat_id,
+            Draft.review_chat_id != Draft.operator_chat_id,
+            Draft.preview_message_ids.contains([edited.message_id]),
+        )
+        .with_for_update()
+    )
+    if draft is None or draft.status != drafts.DraftStatus.READY:
+        await db.rollback()
+        return
+    current = ForwardedContent.from_json(
+        draft.publishable_content or draft.processed_content or draft.forwarded_content
+    )
+    now = _as_edited(current, draft.preview_message_ids.index(edited.message_id), edited)
+    if now is None or _same_post(current, now):
+        await db.rollback()
+        return
+    draft.publishable_content = now.to_json()
+    draft.hand_edited = True
+    draft_id, user_id = draft.id, draft.user_id
+    await db.commit()
+    await jobs.defer_redraw_summary(draft_id)
+    with log_context(operator_id=user_id, draft_id=draft_id):
+        logger.info("draft edited by hand in the master channel")
+
+
+def _as_edited(current: ForwardedContent, item: int, edited: EditedPost) -> ForwardedContent | None:
+    """The draft's content with one of its messages as it is after the edit: the whole
+    post, or item `item` of an album. None when the message has nothing the system can
+    publish. URL buttons can't be edited by a person, so the draft's stay."""
+    as_it_is = forwarded_content(edited.message)
+    if as_it_is is None:
+        return None
+    if len(current.media) <= 1:
+        return dataclasses.replace(
+            current, text=as_it_is.text, entities=as_it_is.entities, media=as_it_is.media
+        )
+    # An album: this item's photo or video may have been replaced. Its caption is the
+    # album's only if this is the first item, where an album carries it.
+    media = list(current.media)
+    if as_it_is.media:
+        media[item] = as_it_is.media[0]
+    if item == 0:
+        return dataclasses.replace(
+            current, text=as_it_is.text, entities=as_it_is.entities, media=tuple(media)
+        )
+    return dataclasses.replace(current, media=tuple(media))
+
+
+def _same_post(a: ForwardedContent, b: ForwardedContent) -> bool:
+    """Whether two versions of a post read the same: text, formatting and media (Telegram
+    may list a post's formatting in another order, or with more detail, than it was sent)."""
+
+    def formatting(content: ForwardedContent) -> list[tuple[Any, ...]]:
+        return sorted(
+            (e.get("offset"), e.get("length"), e.get("type"), e.get("url") or "")
+            for e in content.entities
+        )
+
+    return (
+        (a.text or "") == (b.text or "") and a.media == b.media and formatting(a) == formatting(b)
+    )
+
+
+@tasks.task(name="redraw_summary", pass_context=True)
+async def redraw_summary_job(context: procrastinate.JobContext, draft_id: str) -> None:
+    """Show under a hand-edited draft's post that it was edited, with Publish now and
+    Reject (its failed-link choices no longer apply)."""
+    dependencies = context.additional_context
+    sessionmaker: async_sessionmaker[AsyncSession] = dependencies["sessionmaker"]
+    telegram: TelegramClient = dependencies["telegram"]
+    async with sessionmaker() as db:
+        draft = await db.get(Draft, uuid.UUID(draft_id), with_for_update=True)
+        if (
+            draft is None
+            or draft.status != drafts.DraftStatus.READY
+            or not draft.hand_edited
+            or draft.summary_message_id is None
+        ):
+            return
+        with log_context(operator_id=draft.user_id, draft_id=draft_id):
+            lines = [*await _heading(db, draft), HAND_EDITED]
+            await _edit_summary(telegram, draft, lines, failed_links=False)

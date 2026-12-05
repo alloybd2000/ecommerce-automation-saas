@@ -143,6 +143,25 @@ def button_press(update: dict[str, Any]) -> ButtonPress | None:
     )
 
 
+@dataclass(frozen=True)
+class EditedPost:
+    """A post in a channel as it is after someone edited it. Telegram doesn't say who."""
+
+    chat_id: int
+    message_id: int
+    message: dict[str, Any]
+
+
+def edited_channel_post(update: dict[str, Any]) -> EditedPost | None:
+    message = update.get("edited_channel_post")
+    if not isinstance(message, dict):
+        return None
+    chat = message.get("chat") or {}
+    if "id" not in chat or "message_id" not in message:
+        return None
+    return EditedPost(int(chat["id"]), int(message["message_id"]), message)
+
+
 def private_message(update: dict[str, Any]) -> IncomingMessage | None:
     """The private-chat message carried by an update, if any."""
     message = update.get("message")
