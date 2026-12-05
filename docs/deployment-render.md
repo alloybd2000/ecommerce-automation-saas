@@ -245,8 +245,10 @@ already in an operator's chat with the bot keep their working buttons.
 
 ### Routine deploys
 
-- **Code:** Render auto-deploys the backend and the portal on every push to the deployed
-  branch. The backend runs any new migrations as it starts.
+- **Code:** both services deploy from `main` with auto-deploy off. After tagging a
+  release ([branching.md](branching.md), "Release"), start the deploy by hand on the
+  backend and on the portal (**Manual Deploy → Deploy latest commit**). The backend runs
+  any new migrations as it starts.
 - **Rolling back:** Render's **Rollback** redeploys an older build, but it doesn't undo
   migrations. If a deploy added one, check that the older code still works with the new
   schema before you roll back.
