@@ -20,7 +20,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import channels, identity, publishing_settings
+from app import channels, duplicates, identity, publishing_settings
 from app.channels import ChannelStatus, RegistrationRefused
 from app.drafts import DraftStatus
 from app.jobs import Jobs, tasks
@@ -209,6 +209,7 @@ async def release_held(db: AsyncSession, jobs: Jobs, user_id: uuid.UUID) -> None
     skipped = 0
     for draft in waiting:
         if draft.created_at < now - timedelta(minutes=window):
+            await duplicates.settle(db, draft.id, duplicates.Outcome.SKIPPED)
             await db.delete(draft)
             skipped += 1
             continue

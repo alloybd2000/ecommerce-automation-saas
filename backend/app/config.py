@@ -113,6 +113,11 @@ class Settings(DatabaseSettings):
     listener_pickup_keep_seconds: float = 24 * 60 * 60
     # The auto-publish limit counts drafts over this rolling window (an hour).
     auto_publish_limit_window_seconds: float = 60 * 60
+    # A listened post with the same products as one that arrived within this window is a
+    # Duplicate (ADR-0008). Posts are remembered for the longest window an operator can
+    # set (a week).
+    duplicate_window_seconds: float = 24 * 60 * 60
+    duplicate_memory_keep_seconds: float = 7 * 24 * 60 * 60
     # The listener reconnects after this long at first, doubling up to 5 minutes.
     listener_reconnect_min_seconds: float = 1.0
 

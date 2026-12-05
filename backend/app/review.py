@@ -14,7 +14,7 @@ import procrastinate
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import drafts, master_channel, publishing, publishing_settings
+from app import drafts, duplicates, master_channel, publishing, publishing_settings
 from app.config import Settings
 from app.identity import resolve_operator
 from app.jobs import Jobs, tasks
@@ -116,6 +116,7 @@ async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> 
             uuid.UUID(draft_id),
             adapters=adapters,
             expander=dependencies["link_expander"],
+            duplicate_window=timedelta(seconds=settings.duplicate_window_seconds),
         )
         await converter.convert(uuid.UUID(draft_id), adapters)
         await _show_for_review(
@@ -297,7 +298,8 @@ async def _auto_publish(
     limit_window: timedelta,
 ) -> bool:
     """Publish a draft at once, with no preview or review, if it is in auto mode and
-    clean: no failed links, and within Telegram's limits; and under the operator's
+    clean: no failed links, within Telegram's limits, and not a Duplicate (its note says
+    of what); and under the operator's
     auto-publish limit (over it, the draft is Manual, with a note). Only before it was
     ever shown (a draft retried from review stays in review). False when it goes to
     review."""
@@ -305,6 +307,7 @@ async def _auto_publish(
         draft.approval_mode != ApprovalMode.AUTO_WHEN_CLEAN
         or failed
         or not drafts.fits_telegram(content)
+        or draft.duplicate
         or draft.preview_message_ids
         or draft.summary_message_id is not None
     ):
@@ -456,6 +459,7 @@ async def _act(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> str:
             logger.info("retry requested")
             return RETRYING_NOTICE
         chat_id, summary_message_id = draft.review_chat_id, draft.summary_message_id
+        await duplicates.settle(db, draft.id, duplicates.Outcome.REJECTED)
         await db.delete(draft)
         await db.commit()
         if summary_message_id is not None and chat_id is not None:

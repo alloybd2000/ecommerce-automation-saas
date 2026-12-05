@@ -28,8 +28,9 @@ A forwarded or listened post waiting to be converted, reviewed and published. It
 | `listened_channel_id` | uuid | FK `listened_channels.id`, null | The listened channel it was picked up from; null for a manual forward |
 | `approval_mode` | varchar(32) | default `manual` | `ApprovalMode`, fixed when the draft is recorded |
 | `auto_published_from` | varchar(255) | null | Set when it starts auto-publishing: the source named in the result line |
-| `review_note` | varchar(255) | null | Why an auto draft is waiting for review |
+| `review_note` | varchar(255) | null | A line for the top of the review summary: why an auto draft is waiting for review, or which earlier post a Duplicate matches |
 | `hand_edited` | boolean | default false | Someone edited the draft's post in the master channel while it waited: the edited post (`publishable_content`) is published as it is, and its failed links are no longer retried (`backend/app/review.py` `handle_edit`) |
+| `duplicate` | boolean | default false | A Duplicate (ADR-0008): a listened post with the same products as a recent one. Never auto-publishes; `review_note` names the earlier post (`backend/app/duplicates.py` `spot`) |
 | `summary_message_id` | bigint | null | The message with the review buttons |
 | `ack_message_id` | bigint | null | The "Converting…" message, deleted once the preview is up |
 | `created_at` | timestamptz | default now | |
@@ -44,6 +45,7 @@ A forwarded or listened post waiting to be converted, reviewed and published. It
 | [`link_results`](link-result-row.md) | one-to-many | deleted with the draft |
 | [`deliveries`](delivery.md) | one-to-many | deleted with the draft |
 | [`telegram_updates`](telegram-update.md) | one-to-many | `draft_id` set null |
+| [`remembered_posts`](remembered-post.md) | one-to-one, optional | `draft_id` set null |
 
 ## Use cases
 
