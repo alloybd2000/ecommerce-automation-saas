@@ -119,8 +119,8 @@ class Draft(Base):
     # app.publishing_settings.ApprovalMode, fixed when the draft is recorded: its listened
     # channel's mode, or the operator's manual-forward mode.
     approval_mode: Mapped[str] = mapped_column(String(32), server_default="manual")
-    # Set when the draft starts auto-publishing, unshown: where it came from, as its
-    # result line names it (the listened channel's title then, or "your forward").
+    # Set when the draft starts auto-publishing, without review: where it came from, as
+    # its result line names it (the listened channel's title then, or "your forward").
     auto_published_from: Mapped[str | None] = mapped_column(String(255))
     # A line for the top of the review summary: why an auto draft waits for review.
     review_note: Mapped[str | None] = mapped_column(String(255))

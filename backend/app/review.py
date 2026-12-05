@@ -158,7 +158,8 @@ async def _show_for_review(
 ) -> None:
     """Show the converted draft: its preview, then the summary with the review buttons,
     and the draft is ready. Each step is recorded once done, so a retry of the job does
-    not repeat it. A clean draft in auto mode publishes at once instead, unshown."""
+    not repeat it. A clean draft in auto mode publishes at once instead: the publisher
+    shows it (`publishing.post_auto_published`)."""
     async with sessionmaker() as session:
         draft = await session.get(Draft, draft_id, with_for_update=True)
         if draft is None or draft.status != drafts.DraftStatus.CONVERTING:
@@ -259,7 +260,8 @@ async def _auto_publish(
     title = await _listened_title(session, draft)
     draft.auto_published_from = title if title is not None else "your forward"
     if draft.ack_message_id is not None:
-        # The result line will be all the operator sees of this draft.
+        # The publisher shows the draft from here on: its post and result line in the
+        # master channel, or a result line alone for a draft recorded without one.
         with telegram_tasks.permanent_errors_ignored("acknowledgement not deleted"):
             await telegram.delete_message(draft.review_chat_id, draft.ack_message_id)
         draft.ack_message_id = None

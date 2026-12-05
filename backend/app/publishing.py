@@ -123,6 +123,7 @@ async def publish_job(
     with log_context(draft_id=draft_id):
         if announce and context.job.attempts == 0:
             await publisher.show_progress()
+        await publisher.post_auto_published()
         await publisher.settle_interrupted()
         while (claimed := await publisher.claim_next()) is not None:
             if isinstance(claimed, _Wait):
@@ -178,6 +179,39 @@ class _Publisher:
     limiter: SendRateLimiter
     draft_id: uuid.UUID
     send_timeout: timedelta
+
+    async def post_auto_published(self) -> None:
+        """An auto-published draft is posted in the operator's master channel as its
+        publishing starts, with "Publishing…" under it where the result line will go
+        (ADR-0006). Each message is recorded once sent, so running again doesn't repeat
+        it. Best effort: a master channel that refuses the post never holds up
+        publishing, and the result is then sent with the post (`_report_auto_published`).
+        Nothing for a draft recorded without a master channel."""
+        async with self.sessionmaker() as db:
+            draft = await db.get(Draft, self.draft_id, with_for_update=True)
+            if (
+                draft is None
+                or draft.auto_published_from is None
+                or not _in_master_channel(draft)
+                or draft.summary_message_id is not None
+            ):
+                return
+            content = _publishable(draft)
+            with telegram_tasks.permanent_errors_ignored("auto-published post not shown"):
+                if not draft.preview_message_ids:
+                    draft.preview_message_ids = await drafts.send_post(
+                        self.telegram, draft.review_chat_id, content
+                    )
+                    await db.commit()
+                    await db.refresh(draft, with_for_update=True)
+                total = await db.scalar(
+                    select(func.count()).where(Delivery.draft_id == self.draft_id)
+                )
+                sent = await self.telegram.send_message(
+                    draft.review_chat_id, _progress(total or 0), link_preview=False
+                )
+                draft.summary_message_id = int(sent["message_id"])
+                await db.commit()
 
     async def show_progress(self) -> None:
         """Replace the review buttons with "Publishing…" in the summary. Best effort: it
@@ -341,23 +375,35 @@ class _Publisher:
     async def _report_auto_published(
         self, draft: Draft, outcome: DraftStatus, results: list[_Result]
     ) -> None:
-        """Delivered everywhere: one result line. Otherwise the preview and the result, as
-        visible as a reviewed draft's (without buttons: the draft is finished)."""
-        content = ForwardedContent.from_json(
-            draft.publishable_content or draft.processed_content or draft.forwarded_content
-        )
+        """Delivered everywhere: one result line. Otherwise the full result, as visible as
+        a reviewed draft's (without buttons: the draft is finished).
+
+        In the master channel it goes under the draft's post, in place of "Publishing…";
+        if that was never sent (the channel refused it then), the post and the result are
+        sent now. A draft recorded without a master channel was never shown: the operator
+        chat gets the result line alone, or the post and the full result."""
+        content = _publishable(draft)
         if outcome == DraftStatus.PUBLISHED:
             text = (
                 f"✅ Auto-published {_first_line(content)} from {draft.auto_published_from} "
                 f"→ {len(results)}/{_channels(len(results))}"
             )
+        else:
+            text = _report(outcome, results)
+        if draft.summary_message_id is not None:
+            await self.jobs.defer_edit_message(draft.review_chat_id, draft.summary_message_id, text)
+        elif _in_master_channel(draft):
+            await self.jobs.defer_auto_result(
+                draft.id,
+                draft.review_chat_id,
+                text,
+                content=None if draft.preview_message_ids else content.to_json(),
+            )
+        elif outcome == DraftStatus.PUBLISHED:
             await self.jobs.defer_auto_result(draft.id, draft.operator_chat_id, text)
         else:
             await self.jobs.defer_auto_result(
-                draft.id,
-                draft.operator_chat_id,
-                _report(outcome, results),
-                content=content.to_json(),
+                draft.id, draft.operator_chat_id, text, content=content.to_json()
             )
 
     async def _record_channel_status(self, channel_id: uuid.UUID, status: ChannelStatus) -> None:
@@ -389,6 +435,18 @@ class _Publisher:
         async with self.sessionmaker() as db:
             await db.execute(update(Delivery).where(Delivery.id == delivery_id).values(**values))
             await db.commit()
+
+
+def _in_master_channel(draft: Draft) -> bool:
+    """The draft is shown in the operator's master channel (not one recorded without a
+    master channel, whose review chat is the operator chat)."""
+    return draft.review_chat_id != draft.operator_chat_id
+
+
+def _publishable(draft: Draft) -> ForwardedContent:
+    return ForwardedContent.from_json(
+        draft.publishable_content or draft.processed_content or draft.forwarded_content
+    )
 
 
 def _first_line(content: ForwardedContent, limit: int = 60) -> str:
