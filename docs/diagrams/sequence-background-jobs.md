@@ -55,6 +55,7 @@ sequenceDiagram
         API->>DB: SELECT listener_connections: expired and not alerted
         API->>Jobs: defer listener_expiry_alert for each
         API->>DB: DELETE auto_publish_events older than the limit window
+        API->>DB: DELETE remembered_posts older than a week
         API->>DB: DELETE listener_pickups older than the keep period
         API-->>Cron: 200 ok
     end

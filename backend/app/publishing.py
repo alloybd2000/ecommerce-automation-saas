@@ -22,7 +22,7 @@ import procrastinate
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import channels, drafts, master_channel
+from app import channels, drafts, duplicates, master_channel
 from app.channels import ChannelStatus
 from app.config import Settings
 from app.drafts import DraftStatus
@@ -377,6 +377,7 @@ class _Publisher:
                 await self.jobs.defer_edit_message(
                     draft.review_chat_id, draft.summary_message_id, _report(outcome, results)
                 )
+            await duplicates.settle(db, draft.id, duplicates.Outcome(outcome))
             await db.delete(draft)
             await db.commit()
         sent = sum(1 for r in results if r.status == DeliveryStatus.SENT)

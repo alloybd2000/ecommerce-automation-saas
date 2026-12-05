@@ -7,7 +7,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
-from app import expiry, master_channel, publishing, publishing_settings
+from app import duplicates, expiry, master_channel, publishing, publishing_settings
 from app.config import Settings
 from app.listener import expiry as listener_expiry
 from app.listener import pickups
@@ -34,6 +34,9 @@ async def tick(
     await master_channel.recheck_held(sessionmaker, request.app.state.telegram, jobs)
     await publishing_settings.prune_auto_publish_events(
         sessionmaker, window=timedelta(seconds=settings.auto_publish_limit_window_seconds)
+    )
+    await duplicates.prune(
+        sessionmaker, keep=timedelta(seconds=settings.duplicate_memory_keep_seconds)
     )
     await pickups.prune(sessionmaker, keep=timedelta(seconds=settings.listener_pickup_keep_seconds))
     return {"ok": True}
