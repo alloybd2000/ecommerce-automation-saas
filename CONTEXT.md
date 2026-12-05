@@ -1,13 +1,13 @@
 # Affiliate Post Automation
 
-Turns deal posts that the operator finds on Telegram, or that their listener connection picks up, into posts carrying the operator's own affiliate links, reviewed by the operator or published automatically, to the operator's own Telegram channels.
+Turns deal posts that the operator finds on Telegram, or that their listener connection picks up, into posts carrying the operator's own affiliate links. Each one is posted to the operator's master channel, and from there published to their destination channels, after the operator's review or automatically.
 
 ## Language
 
 ### Getting posts in
 
 **Operator**:
-A person who uses the system with their own affiliate accounts and destination channels: they forward posts, choose listened channels, and review drafts. There is one operator today; later there will be many, each seeing only their own data.
+A person who uses the system with their own affiliate accounts and destination channels: they forward posts, choose listened channels, and review drafts in their master channel. There is one operator today; later there will be many, each seeing only their own data.
 _Avoid_: User, admin, customer, tenant
 
 **Forwarded post**:
@@ -19,20 +19,20 @@ Several photos or videos posted together, which Telegram delivers as one message
 _Avoid_: Gallery, media group (that is Telegram's name for how it is sent)
 
 **Operator chat**:
-The private Telegram chat between the operator and the bot. Posts are forwarded into it, draft previews and review buttons come back in it, and alerts arrive in it.
+The private Telegram chat between the operator and the bot. Posts are forwarded into it, and alerts and catch-up notes arrive in it. Drafts are not shown in it: review happens in the **Master channel**.
 _Avoid_: Notification chat, DM
 
-**Master channel**:
+**Source channel**:
 Any third-party Telegram channel or group the operator finds deals in. The system reads it only when the operator has made it a **Listened channel**.
-_Avoid_: Source channel
+_Avoid_: Master channel (until ADR-0006 this was its name; a **Master channel** is now the operator's own staging channel)
 
 **Listener connection**:
 An operator's own Telegram account, connected in the portal, that the system uses to read **Listened channels** and forward their posts to the bot. It can expire, like a **Merchant connection**.
 _Avoid_: User session, Telethon session, userbot
 
 **Listened channel**:
-A **Master channel** the operator has switched listening on for. Posts in it with a link of an enabled **Merchant** are forwarded to the bot automatically. It has its own **Approval mode**. The portal marks each chat the **Listener connection** is in as *Owner* (its account created the chat) or *Guest* (any other member, admins included).
-_Avoid_: Source, rule, subscription
+A **Source channel** the operator has switched listening on for. Posts in it with a link of an enabled **Merchant** are forwarded to the bot automatically. It has its own **Approval mode**. The portal marks each chat the **Listener connection** is in as *Owner* (its account created the chat) or *Guest* (any other member, admins included).
+_Avoid_: Rule, subscription
 
 ### Links
 
@@ -68,15 +68,25 @@ _Avoid_: Session, cookies, credentials (those are how it is stored, not what it 
 
 ### Review and publishing
 
+**Master channel**:
+The operator's own private Telegram channel that the bot posts every **Draft** into before anything is published. Review happens there, and from it a draft goes to the **Destination channels**. Each operator has exactly one; it is never a **Destination channel** or a **Listened channel**, and nothing is processed further without it (see **Held draft**).
+_Avoid_: Hub channel, staging channel, review channel
+
 **Draft**:
-A forwarded post after link conversion and formatting, waiting for the operator's decision or for automatic publishing. It exists only until it is published or rejected.
+A forwarded post after link conversion and formatting, posted in the **Master channel** and waiting there for the operator's decision or for automatic publishing. It exists only until it is published or rejected; its post stays in the Master channel with the outcome.
 _Avoid_: Post (ambiguous), pending item
+
+**Held draft**:
+A **Draft** that could not be posted because the operator has no usable **Master channel** (none set, or the bot can no longer post there). The operator is alerted once. When the Master channel works again, held drafts newer than the catch-up window are posted into it and older ones are skipped with a note.
+
+**Hand-edited draft**:
+A **Draft** whose post someone edited in the **Master channel** while it was waiting for a decision. The edited post (text, formatting, replaced media) is published exactly as written: links are not converted again and the footer is not re-applied. Its **Failed link** choices are replaced by Publish now and Reject. Edits after the decision are ignored.
 
 **Clean draft**:
 A **Draft** with no **Failed links** whose text fits Telegram's length limit (shorter for a post with media). Only clean drafts auto-publish.
 
 **Approval mode**:
-How a **Draft** gets published: *Manual* (the operator presses Publish now or Reject) or *Auto-publish when clean* (a **Clean draft** publishes without waiting; anything else falls back to Manual). Set on each **Listened channel**, and once in **Publishing settings** for posts the operator forwards by hand.
+How a **Draft** leaves the **Master channel** for the **Destination channels**: *Manual* (the operator presses Publish now or Reject) or *Auto-publish when clean* (a **Clean draft** publishes without waiting; anything else falls back to Manual). Set on each **Listened channel**, and once in **Publishing settings** for posts the operator forwards by hand.
 _Avoid_: Approval rule, automation
 
 **Auto-publish limit**:
@@ -84,14 +94,14 @@ The operator's cap on drafts auto-published per rolling hour (default 200). Over
 _Avoid_: Quota, rate limit (that is Telegram's)
 
 **Review summary**:
-The bot's message under a draft's preview in the operator chat. It carries the review buttons (Publish now, Reject) and is edited to show progress and then the result for each destination channel.
+The bot's message under a draft's post in the **Master channel**. It carries the review buttons (Publish now, Reject), which only the operator's own presses work, and is edited to show progress and then the result for each destination channel.
 _Avoid_: Status message, control message
 
 **Result line**:
-The single message a **Clean draft** that auto-published leaves in the operator chat instead of a preview and **Review summary**: what went out, from which **Listened channel**, to how many destination channels.
+The message under an auto-published draft's post in the **Master channel**, in place of a **Review summary** with buttons: what went out, from which **Listened channel**, to how many destination channels.
 
 **Destination channel**:
-A Telegram channel the operator owns, where the bot publishes.
+A Telegram channel the operator owns, where the bot publishes for readers. Never the **Master channel**.
 _Avoid_: Target, output channel
 
 **Delivery**:

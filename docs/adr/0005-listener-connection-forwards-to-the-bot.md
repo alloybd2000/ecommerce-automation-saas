@@ -1,5 +1,5 @@
 ---
-Status: accepted (2026-12-03). Supersedes the "no listening" part of ADR-0001; forwarding to the bot stays the only way content enters.
+Status: accepted (2026-12-03). Supersedes the "no listening" part of ADR-0001; forwarding to the bot stays the only way content enters. Terminology: "master channel" here means what ADR-0006 renamed **Source channel**.
 ---
 
 # Listening to master channels through the operator's own Telegram account, which forwards to the bot
