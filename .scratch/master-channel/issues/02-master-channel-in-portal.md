@@ -7,7 +7,7 @@
 **Status:** done
 
 - [x] Storage for one master channel per operator: chat ID, title, username, status, last checked (migration; `docs/models/` entry).
-- [x] Portal API to read, set (by @username or chat ID) and remove it, with the checks destination channels have: the bot is an admin who may post, and so is the operator. Same error texts.
+- [x] Portal API to read, set (by chat ID; a public channel is refused, issue 08) and remove it, with the checks destination channels have: the bot is an admin who may post, and so is the operator. Same error texts.
 - [x] The bot also needs the right to edit and delete its own posts there; if Telegram reports it separately, it is checked and explained.
 - [x] Refused with a clear reason: a channel that is one of the operator's destination channels as master channel, and the master channel as a destination channel.
 - [x] The listened channels list leaves the master channel out, as it does destination channels; a channel already listened to can't become the master channel until listening is off.

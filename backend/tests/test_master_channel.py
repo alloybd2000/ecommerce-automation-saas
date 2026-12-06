@@ -78,6 +78,20 @@ async def test_registration_is_refused_when_the_bot_cannot_post(
     assert await operator.master_channel() is None
 
 
+@pytest.mark.parametrize("typed", ["@dealsstaging", str(STAGING)])
+async def test_a_public_channel_cannot_be_the_master_channel(
+    log_in: LogIn, fake_telegram: FakeTelegram, typed: str
+) -> None:
+    a_channel(fake_telegram, STAGING, "Deals Staging", "dealsstaging", OPERATOR_TELEGRAM_ID)
+    operator = await log_in(OPERATOR_TELEGRAM_ID)
+
+    registered = await operator.set_master_channel(typed)
+
+    assert registered.status_code == 422
+    assert "private" in registered.json()["detail"]
+    assert await operator.master_channel() is None
+
+
 async def test_an_operator_cannot_register_a_channel_they_do_not_administer(
     log_in: LogIn, fake_telegram: FakeTelegram
 ) -> None:
@@ -182,6 +196,24 @@ async def test_reverifying_shows_when_the_bot_lost_its_rights_and_when_they_are_
     assert removed.json()["master_channel"]["status"] == "unreachable"
     assert restored.json()["master_channel"]["status"] == "ok"
     assert restored.json()["master_channel"]["title"] == "Staging 2"
+
+
+async def test_reverifying_shows_when_the_master_channel_was_made_public_and_private_again(
+    log_in: LogIn, fake_telegram: FakeTelegram
+) -> None:
+    staging_channel(fake_telegram, OPERATOR_TELEGRAM_ID)
+    operator = await log_in(OPERATOR_TELEGRAM_ID)
+    await operator.set_master_channel(str(STAGING))
+
+    fake_telegram.channels[STAGING].username = "dealsstaging"
+    made_public = await operator.reverify_master_channel()
+    fake_telegram.channels[STAGING].username = None
+    private_again = await operator.reverify_master_channel()
+
+    assert made_public.json()["master_channel"]["status"] == "public"
+    assert made_public.json()["master_channel"]["username"] == "dealsstaging"
+    assert private_again.json()["master_channel"]["status"] == "ok"
+    assert private_again.json()["master_channel"]["username"] is None
 
 
 async def test_when_telegram_does_not_answer_nothing_changes(

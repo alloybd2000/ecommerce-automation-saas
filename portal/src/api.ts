@@ -9,6 +9,8 @@ export type Me = {
 };
 
 export type ChannelStatus = "ok" | "bot_not_admin" | "unreachable";
+// A master channel has to be private; "public" is one that has been given an @username.
+export type MasterChannelStatus = ChannelStatus | "public";
 
 /** A destination channel: a Telegram channel of the operator's where the bot publishes. */
 export type Channel = {
@@ -48,7 +50,7 @@ export type MasterChannel = {
   chat_id: number;
   title: string;
   username: string | null;
-  status: ChannelStatus;
+  status: MasterChannelStatus;
   last_checked_at: string;
 };
 
