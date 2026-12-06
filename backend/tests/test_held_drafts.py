@@ -232,6 +232,31 @@ async def test_a_post_the_master_channel_refuses_is_held_not_lost(
     assert fake_telegram.review_summaries() == []
 
 
+async def test_a_master_channel_made_public_holds_drafts_until_it_is_private_again(
+    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
+) -> None:
+    portal = await with_master_channel(
+        await operator_with_channels(log_in, fake_telegram), fake_telegram
+    )
+    fake_telegram.channels[MASTER_CHANNEL].username = "dealsstaging"
+    (await portal.reverify_master_channel()).raise_for_status()
+
+    await forward(send_update, run_jobs, "Deal 1", "Deal 2")
+    held_while_public = await held(portal)
+    posted_while_public = posted_in(fake_telegram, MASTER_CHANNEL)
+    fake_telegram.channels[MASTER_CHANNEL].username = None
+    (await portal.reverify_master_channel()).raise_for_status()
+    await run_jobs()
+
+    [alert] = alerts(fake_telegram)
+    assert "your master channel Deals Staging is public" in alert
+    assert "Private" in alert and "Re-verify" in alert
+    assert held_while_public == 2
+    assert posted_while_public == []
+    assert posted_in(fake_telegram, MASTER_CHANNEL) == ["Deal 1", "Deal 2"]
+    assert await held(portal) == 0
+
+
 async def test_reverifying_a_master_channel_that_works_again_posts_the_held_drafts(
     log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
 ) -> None:

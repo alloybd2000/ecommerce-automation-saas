@@ -3,7 +3,9 @@ into, where it is reviewed before it goes to the destination channels (ADR-0006)
 
 One per operator, registered like a destination channel (the bot and the operator must be
 admins who can post there), and never a destination channel or a listened channel: readers
-must not see drafts, and the bot's posts must not come back in as new ones.
+must not see drafts, and the bot's posts must not come back in as new ones. For the same
+reason it has to be private: a public channel is refused, and one made public later stops
+being used when a re-verify finds out.
 
 It is required. While an operator has none, or the bot can't post in theirs, their drafts
 are held (converted, not shown anywhere) and they are alerted once in the operator chat.
@@ -45,6 +47,13 @@ IS_LISTENED = (
 )
 
 
+IS_PUBLIC = (
+    "This channel is public: anyone could read your drafts before you review them. Your "
+    "master channel has to be private. In Telegram, set the channel's type to Private, "
+    "then enter its chat ID (such as -1001234567890)."
+)
+
+
 class NoMasterChannel(Exception):
     """The operator has no master channel."""
 
@@ -61,8 +70,8 @@ async def of_every_operator(db: AsyncSession) -> list[MasterChannel]:
 
 
 async def usable_chat_id(db: AsyncSession, user_id: uuid.UUID) -> int | None:
-    """The chat ID of the operator's master channel, if the bot could post there when
-    last checked; None when they have none or it is known not to work."""
+    """The chat ID of the operator's master channel, if the bot could post there and it
+    was private when last checked; None when they have none or it is known not to work."""
     found: int | None = await db.scalar(
         select(MasterChannel.chat_id).where(
             MasterChannel.user_id == user_id, MasterChannel.status == ChannelStatus.OK
@@ -108,6 +117,8 @@ async def register(
     )
     if is_listened is not None:
         raise RegistrationRefused(IS_LISTENED)
+    if chat.get("username"):
+        raise RegistrationRefused(IS_PUBLIC)
     now = {
         "chat_id": chat["id"],
         "title": chat.get("title", ""),
@@ -132,9 +143,10 @@ async def register(
 async def reverify(
     db: AsyncSession, telegram: TelegramClient, jobs: Jobs, *, user_id: uuid.UUID
 ) -> MasterChannel:
-    """Check again whether the bot can post in the operator's master channel, and record
-    the result (and its current title and username). If it can, their held drafts are
-    posted. Raises NoMasterChannel, channels.TelegramUnavailable."""
+    """Check again whether the bot can post in the operator's master channel and whether
+    it is still private, and record the result (and its current title and username). If
+    it is usable, their held drafts are posted. Raises NoMasterChannel,
+    channels.TelegramUnavailable."""
     master = await of(db, user_id)
     if master is None:
         raise NoMasterChannel
@@ -142,7 +154,10 @@ async def reverify(
     if chat is None:
         channels.record_status(master, ChannelStatus.UNREACHABLE)
     else:
-        channels.record_status(master, await channels.bot_status(telegram, master.chat_id))
+        status = await channels.bot_status(telegram, master.chat_id)
+        if status == ChannelStatus.OK and chat.get("username"):
+            status = ChannelStatus.PUBLIC
+        channels.record_status(master, status)
         master.title = chat.get("title", master.title)
         master.username = chat.get("username")
     await db.commit()
@@ -262,6 +277,12 @@ def alert_text(master: MasterChannel | None) -> str | None:
         return NO_MASTER_CHANNEL_ALERT
     if master.status == ChannelStatus.OK:
         return None
+    if master.status == ChannelStatus.PUBLIC:
+        return (
+            f"⚠ Drafts are waiting: your master channel {master.title} is public, so anyone "
+            "could read them. Set its type to Private in Telegram, then press Re-verify in "
+            "the portal → Master channel."
+        )
     return (
         f"⚠ Drafts are waiting: the bot can't post in your master channel {master.title}. "
         "Make it an admin there with “Post messages” again, then press Re-verify in the "

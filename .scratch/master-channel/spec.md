@@ -22,7 +22,7 @@ The third-party channels the operator finds deals in, called master channels unt
 
 ### Master channel
 
-2. As an operator, I want to register one of my channels as my master channel in the portal by @username or chat ID, so that the bot knows where to post drafts.
+2. As an operator, I want to register one of my private channels as my master channel in the portal by its chat ID, so that the bot knows where to post drafts. A public channel is refused (issue 08).
 3. As an operator, I want registration refused with a clear reason when the bot or I can't post there, so that I fix the channel before relying on it.
 4. As an operator, I want a channel that is already a destination channel refused as master channel (and the reverse), so that readers never see unreviewed drafts.
 5. As an operator, I want my master channel left out of the listened channels list, so that the bot's own posts never come back in.

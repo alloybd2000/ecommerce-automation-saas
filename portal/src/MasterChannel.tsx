@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { ApiError, api, type ChannelStatus, type MasterChannel as Master } from "./api";
+import { ApiError, api, type MasterChannel as Master, type MasterChannelStatus } from "./api";
 import {
   Alert,
   Badge,
@@ -14,10 +14,11 @@ import {
   formatDate,
 } from "./ui";
 
-const STATUS_BADGE: Record<ChannelStatus, { label: string; tone: Tone }> = {
+const STATUS_BADGE: Record<MasterChannelStatus, { label: string; tone: Tone }> = {
   ok: { label: "OK", tone: "success" },
   bot_not_admin: { label: "Bot not admin", tone: "warning" },
   unreachable: { label: "Unreachable", tone: "danger" },
+  public: { label: "Public", tone: "danger" },
 };
 
 function errorMessage(error: unknown): string {
@@ -107,7 +108,7 @@ export function MasterChannel({ csrfToken }: { csrfToken: string }) {
             Your own private channel where the bot posts every draft, and where you review it before
             it goes to your destination channels. Without it, drafts wait and nothing is published. Create a private channel, add the bot as an admin
             with <span className="font-medium text-fg-soft">Post messages</span>, then set it here by
-            its chat ID or @username. It can't be one of your destination channels.
+            its chat ID. It can't be public, and it can't be one of your destination channels.
           </>
         }
       />
@@ -116,9 +117,11 @@ export function MasterChannel({ csrfToken }: { csrfToken: string }) {
         <div className="border-t border-line px-5 py-3">
           <Alert tone="warning">
             {held} {held === 1 ? "draft is" : "drafts are"} waiting.{" "}
-            {master
-              ? "The bot can't post in your master channel: make it an admin there with Post messages, then re-verify."
-              : "Set your master channel and they will be posted there."}{" "}
+            {!master
+              ? "Set your master channel and they will be posted there."
+              : master.status === "public"
+                ? "Your master channel is public, so anyone could read them: set its type to Private in Telegram, then re-verify."
+                : "The bot can't post in your master channel: make it an admin there with Post messages, then re-verify."}{" "}
             Drafts older than your catch-up window are skipped.
           </Alert>
         </div>
@@ -182,13 +185,13 @@ export function MasterChannel({ csrfToken }: { csrfToken: string }) {
           {showForm && (
             <form onSubmit={set} className="flex flex-col gap-2 sm:flex-row">
               <label htmlFor="master-channel-input" className="sr-only">
-                Master channel chat ID or @username
+                Master channel chat ID
               </label>
               <Input
                 id="master-channel-input"
                 value={typed}
                 onChange={(e) => setTyped(e.target.value)}
-                placeholder="-100… or @yourchannel"
+                placeholder="-1001234567890"
                 autoComplete="off"
                 className="min-w-0 sm:flex-1"
               />
