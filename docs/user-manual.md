@@ -161,8 +161,9 @@ drafts wait (see "When drafts are waiting" below).
    (`t.me/c/1234567890/5` → `-1001234567890`).
 4. The card shows the channel with status **OK**.
 
-The master channel can't be one of your destination channels, and it can't be a channel
-you listen to (B7). You have one at a time: **Replace** swaps it for another channel, and
+The master channel has to be private: a public channel (one with an @username) is
+refused, because anyone could read your drafts there. It can't be one of your destination
+channels, and it can't be a channel you listen to (B7). You have one at a time: **Replace** swaps it for another channel, and
 drafts already posted in the old one stay there and can still be decided there.
 
 **Who can do what there.** Anyone in the channel can read the drafts. Only you can press
@@ -170,8 +171,9 @@ the buttons: a press by anyone else is refused. Anyone you give the admin right 
 messages of others** can edit a waiting draft's post, and the edit is what gets published
 (B5).
 
-**When drafts are waiting.** If you have no master channel, or the bot can no longer post
-in it (it was removed, or lost **Post messages**), drafts are **held**: converted and
+**When drafts are waiting.** If you have no master channel, the bot can no longer post
+in it (it was removed, or lost **Post messages**), or it was found to have been made
+public, drafts are **held**: converted and
 kept, with nothing shown anywhere. The bot sends you **one alert** in the operator chat,
 "⚠ Drafts are waiting: …", and the Master channel card says how many are waiting.
 
@@ -179,6 +181,9 @@ kept, with nothing shown anywhere. The bot sends you **one alert** in the operat
 - The bot can't post in it: make the bot an admin with **Post messages** again, then
   click **Re-verify** in the card. The system also looks again by itself at each scheduled
   check (A6: every 6 hours).
+- The card says **Public**: in Telegram, set the channel's type back to **Private**, then
+  click **Re-verify**. The system notices a channel made public only when it is
+  re-verified, so keep the channel private from the start.
 
 Once it works, the held drafts are posted in order and you review them as usual. Drafts
 older than your **catch-up window** (B8; 30 minutes to start with) are skipped, and one
@@ -433,7 +438,7 @@ In the operator chat (your chat with the bot), which now only gets alerts and no
 
 | The bot says | Meaning |
 | --- | --- |
-| `⚠ Drafts are waiting: …` | You have no master channel, or the bot can't post in it (B2). |
+| `⚠ Drafts are waiting: …` | You have no master channel, the bot can't post in it, or it was made public (B2). |
 | `Your master channel is working again; skipped 3 drafts held longer than 30 min.` | Held drafts older than the catch-up window were not posted (B2). |
 | `Listener was offline about 2 h; skipped 3 posts older than 30 min.` | After a restart, some missed deal posts were older than the catch-up window and were not picked up. |
 | `Skipped 3 Daraz posts from listened channels while your Daraz connection was expired.` | While Daraz was expired (B4), listened Daraz posts were skipped instead of becoming drafts with failed links. You get this once Daraz works again. |
@@ -442,7 +447,7 @@ In the operator chat (your chat with the bot), which now only gets alerts and no
 
 | Symptom | Likely cause and fix |
 | --- | --- |
-| Nothing appears in the master channel, and the bot says "⚠ Drafts are waiting" | You have no master channel, or the bot can't post in it. Follow B2, "When drafts are waiting". |
+| Nothing appears in the master channel, and the bot says "⚠ Drafts are waiting" | You have no master channel, the bot can't post in it, or it was made public. Follow B2, "When drafts are waiting". |
 | Nothing appears anywhere | You haven't logged in to the portal yet (B1), or you aren't allowlisted (A5). |
 | Nothing appears, and you're logged in with a working master channel | The system may be stopped, or its public address may have changed. The system owner runs A3 again and checks `docker compose logs backend`. |
 | The first draft after a while is slow | The system was waking up. Telegram keeps retrying, so the forward isn't lost. |

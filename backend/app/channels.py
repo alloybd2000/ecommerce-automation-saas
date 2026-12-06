@@ -78,6 +78,8 @@ class ChannelStatus(StrEnum):
     OK = "ok"
     BOT_NOT_ADMIN = "bot_not_admin"
     UNREACHABLE = "unreachable"
+    # A master channel only: it has an @username, so anyone could read the drafts.
+    PUBLIC = "public"
 
 
 async def list_channels(db: AsyncSession, user_id: uuid.UUID) -> list[Channel]:
