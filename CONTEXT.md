@@ -101,7 +101,7 @@ The operator's cap on drafts auto-published per rolling hour (default 200). Over
 _Avoid_: Quota, rate limit (that is Telegram's)
 
 **Review summary**:
-The bot's message under a draft's post in the **Master channel**. It carries the review buttons (Publish now, Reject), which only the operator's own presses work, and is edited to show progress and then the result for each destination channel.
+The bot's message under a draft's post in the **Master channel**. It carries the review buttons (Publish now, Reject), which work for anyone who can see them (ADR-0010), and is edited to show progress and then the result for each destination channel.
 _Avoid_: Status message, control message
 
 **Result line**:

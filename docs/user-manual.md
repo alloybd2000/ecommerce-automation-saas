@@ -152,8 +152,8 @@ without passing through it. You need one before anything else works: without it 
 drafts wait (see "When drafts are waiting" below).
 
 1. In Telegram, create a **private** channel, for example "Deals staging". Only you, and
-   anyone you choose to add, should be in it: its readers would see every draft, reviewed
-   or not.
+   anyone you trust to publish, should be in it: everyone in it sees every draft, reviewed
+   or not, and can press its buttons (B5).
 2. Add the bot to the channel as an **admin** with **Post messages**.
 3. In the portal, under **Master channel**, enter the channel's chat ID (such as
    `-1001234567890`) and click **Set master channel**. A private channel has no
@@ -260,6 +260,10 @@ While publishing, the summary shows progress, and then the result for each desti
 channel (`✓` sent, `✗` failed with the reason, `?` may have gone out: check the channel).
 **Reject** changes it to "Rejected". Either way the post stays in the master channel with
 its outcome, so the channel is a record of what came in and what happened to it.
+
+The buttons work for **anyone in the master channel**, from any Telegram account, not
+only the one you log in to the portal with. Whoever presses, the draft is published to
+your destination channels.
 
 **Editing a draft before you publish it.** While a draft waits for your decision, you can
 edit its post in the master channel, as you edit any channel post in Telegram: the text
@@ -452,7 +456,7 @@ In the operator chat (your chat with the bot), which now only gets alerts and no
 | Nothing appears, and you're logged in with a working master channel | The system may be stopped, or its public address may have changed. The system owner runs A3 again and checks `docker compose logs backend`. |
 | The first draft after a while is slow | The system was waking up. Telegram keeps retrying, so the forward isn't lost. |
 | You edited a post, but the old version was published | **Publish now** was pressed before "Edited by hand" appeared, or the bot's webhook was registered before edits were supported (the system owner runs A3 again, or `set-webhook`). |
-| Someone else in the master channel presses a button and gets "This isn't your draft." | Only the operator can publish or reject. |
+| Someone else in the master channel published or rejected a draft | The buttons work for everyone in the master channel. Remove anyone who shouldn't publish from the channel. |
 | The portal says "This Telegram account isn't allowed to use the portal yet" | Request access on the login page, then log in again once the system owner approves it (A5). |
 | The Telegram login popup says "Bot domain invalid" | The login domain isn't registered, or doesn't match the address you opened. The system owner does A4. |
 | The portal says "The Telegram login couldn't be verified" | Try again. Each login can only be used once and must be completed within an hour. |

@@ -1,5 +1,5 @@
 """Reviewing a draft in the operator's master channel: its post and review summary are
-there, and only the operator decides (master channel ticket 03)."""
+there, and anyone who can see it there decides (master channel tickets 03 and 09)."""
 
 import pytest
 from fastapi import FastAPI
@@ -206,14 +206,12 @@ async def test_an_album_is_posted_as_one_media_group_in_the_master_channel(
     [OTHER_OPERATOR_TELEGRAM_ID, STRANGER_TELEGRAM_ID],
     ids=["another operator", "a member who isn't an operator"],
 )
-@pytest.mark.parametrize("label", ["Publish now", "Reject"])
-async def test_a_press_by_anyone_but_the_operator_is_refused(
+async def test_anyone_in_the_master_channel_can_publish_for_the_operator(
     log_in: LogIn,
     send_update: Webhook,
     run_jobs: RunJobs,
     fake_telegram: FakeTelegram,
     presser: int,
-    label: str,
 ) -> None:
     operator = await reviewing_operator_id(log_in, fake_telegram)
     await log_in(OTHER_OPERATOR_TELEGRAM_ID)
@@ -221,18 +219,30 @@ async def test_a_press_by_anyone_but_the_operator_is_refused(
         send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Deal!")
     )
 
-    await press(send_update, summary, label, presser=presser)
+    await press(send_update, summary, "Publish now", presser=presser)
     await run_jobs()
 
-    assert [a.get("text") for a in fake_telegram.calls("answerCallbackQuery")] == [
-        "This isn't your draft."
+    assert [a.get("text") for a in fake_telegram.calls("answerCallbackQuery")] == ["Publishing…"]
+    # To the operator's destination channels: the draft is still theirs.
+    assert channel_posts(fake_telegram, "sendMessage") == [
+        {"chat_id": chat_id, "text": "Deal!"} for chat_id in CHANNELS
     ]
-    assert summary_edits(fake_telegram, summary) == []
-    assert channel_posts(fake_telegram, "sendMessage") == []
-    # Still the operator's to decide.
-    await press(send_update, summary, "Publish now", presser=operator)
+    assert summary_edits(fake_telegram, summary)[-1].startswith("Published to 2 channels ✓")
+
+
+async def test_anyone_in_the_master_channel_can_reject(
+    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
+) -> None:
+    operator = await reviewing_operator_id(log_in, fake_telegram)
+    summary = await forward_and_review(
+        send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Deal!")
+    )
+
+    await press(send_update, summary, "Reject", presser=STRANGER_TELEGRAM_ID)
     await run_jobs()
-    assert len(channel_posts(fake_telegram, "sendMessage")) == len(CHANNELS)
+
+    assert summary_edits(fake_telegram, summary) == ["Rejected. The draft was deleted."]
+    assert channel_posts(fake_telegram, "sendMessage") == []
 
 
 @pytest.mark.without_master_channel

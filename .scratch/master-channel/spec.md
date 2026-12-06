@@ -8,7 +8,7 @@ Today a draft is previewed in the operator chat and published straight to every 
 
 ## Solution
 
-Each operator registers one private **master channel** in the portal. The bot posts every draft into it, unreviewed, including drafts with failed links. The **review summary** with its buttons sits under the post there; only the operator's presses work. The existing **approval modes** (per listened channel, and one for hand forwards) now decide whether a draft leaves the master channel on its own or waits for Publish now. Publishing itself is unchanged: the post is sent fresh from the draft to each destination channel.
+Each operator registers one private **master channel** in the portal. The bot posts every draft into it, unreviewed, including drafts with failed links. The **review summary** with its buttons sits under the post there; a press works for anyone in the channel (ADR-0010). The existing **approval modes** (per listened channel, and one for hand forwards) now decide whether a draft leaves the master channel on its own or waits for Publish now. Publishing itself is unchanged: the post is sent fresh from the draft to each destination channel.
 
 A post edited in the master channel while it waits is published as edited. Without a usable master channel, drafts are held and the operator is alerted. The operator chat keeps alerts, catch-up notes and hand forwards. See ADR-0006.
 
@@ -32,7 +32,7 @@ The third-party channels the operator finds deals in, called master channels unt
 
 7. As an operator, I want every draft posted in my master channel, including ones with failed links, so that I see everything that came in.
 8. As an operator, I want Publish now, Reject and the failed-link choices under the post in the master channel, so that I decide where I see the post.
-9. As an operator, I want presses by other members of the master channel refused, so that only I publish.
+9. As an operator, I want the buttons to work from any Telegram account I put in my master channel, so that I can review from an account other than my portal login. (Was: presses by other members refused; changed by ticket 09, ADR-0010.)
 10. As an operator, I want the summary under the post to show progress and then the result per destination channel, so that the master channel is a record of what happened.
 11. As an operator, I want rejected and published posts to stay in the master channel with their outcome, so that I can check later why a deal is missing somewhere.
 12. As an operator, I want a draft to say which listened channel it came from, as it does today.

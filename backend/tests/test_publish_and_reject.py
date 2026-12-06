@@ -12,8 +12,6 @@ from app.jobs import MAX_RETRIES
 from app.main import create_app
 from tests.conftest import (
     OPERATOR_TELEGRAM_ID,
-    OTHER_OPERATOR_TELEGRAM_ID,
-    STRANGER_TELEGRAM_ID,
     TICK_SECRET,
     LogIn,
     RunJobs,
@@ -148,30 +146,6 @@ async def test_reject_sends_nothing_and_the_buttons_stop_working(
         "Rejected.",
         "This draft is no longer available.",
     ]
-
-
-async def test_another_operator_cannot_press_the_buttons_of_a_draft(
-    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
-) -> None:
-    operator = (await operator_with_channels(log_in, fake_telegram)).telegram_user_id
-    other = (
-        await operator_with_channels(log_in, fake_telegram, OTHER_OPERATOR_TELEGRAM_ID)
-    ).telegram_user_id
-    summary = await forward_and_review(
-        send_update, run_jobs, fake_telegram, forwarded_post(operator, text="Deal!")
-    )
-
-    await press(send_update, summary, "Publish now", presser=other)
-    await press(send_update, summary, "Reject", presser=other)
-    await press(send_update, summary, "Publish now", presser=STRANGER_TELEGRAM_ID)
-    await run_jobs()
-    refusals = [a.get("text") for a in fake_telegram.calls("answerCallbackQuery")]
-    # The draft is untouched: its owner can still publish it.
-    await press(send_update, summary, "Publish now", presser=operator)
-    await run_jobs()
-
-    assert refusals == ["This isn't your draft."] * 3
-    assert [p["chat_id"] for p in channel_posts(fake_telegram, "sendMessage")] == list(CHANNELS)
 
 
 async def test_publishing_without_destination_channels_asks_to_register_one(
