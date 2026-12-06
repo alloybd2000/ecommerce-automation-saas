@@ -31,7 +31,7 @@ An operator's own Telegram account, connected in the portal, that the system use
 _Avoid_: User session, Telethon session, userbot
 
 **Listened channel**:
-A **Source channel** the operator has switched listening on for. Posts in it with a link of an enabled **Merchant** are forwarded to the bot automatically. It has its own **Approval mode**. The portal marks each chat the **Listener connection** is in as *Owner* (its account created the chat) or *Guest* (any other member, admins included).
+A **Source channel** the operator has switched listening on for. Posts in it with a link of an enabled **Merchant** are forwarded to the bot automatically. It has its own **Approval mode**, and a *Follow edits and deletions* switch (on by default) that decides whether its posts become **Followed posts**. The portal marks each chat the **Listener connection** is in as *Owner* (its account created the chat) or *Guest* (any other member, admins included).
 _Avoid_: Rule, subscription
 
 ### Links
@@ -73,20 +73,20 @@ The operator's own private Telegram channel that the bot posts every **Draft** i
 _Avoid_: Hub channel, staging channel, review channel
 
 **Draft**:
-A forwarded post after link conversion and formatting, posted in the **Master channel** and waiting there for the operator's decision or for automatic publishing. It exists only until it is published or rejected; its post stays in the Master channel with the outcome.
+A forwarded post after link conversion and formatting, posted in the **Master channel** and waiting there for the operator's decision or for automatic publishing. It exists only until it is published or rejected; its post stays in the Master channel with the outcome. What was published can still change afterwards if it is a **Followed post**.
 _Avoid_: Post (ambiguous), pending item
 
 **Held draft**:
 A **Draft** that could not be posted because the operator has no usable **Master channel** (none set, or the bot can no longer post there). The operator is alerted once. When the Master channel works again, held drafts newer than the catch-up window are posted into it and older ones are skipped with a note.
 
 **Hand-edited draft**:
-A **Draft** whose post someone edited in the **Master channel** while it was waiting for a decision. The edited post (text, formatting, replaced media) is published exactly as written: links are not converted again and the footer is not re-applied. Its **Failed link** choices are replaced by Publish now and Reject. Edits after the decision are ignored.
+A **Draft** whose post someone edited in the **Master channel** while it was waiting for a decision. The edited post (text, formatting, replaced media) is published exactly as written: links are not converted again and the footer is not re-applied. Its **Failed link** choices are replaced by Publish now and Reject. Edits made in the Master channel after the decision are ignored. A hand edit blocks every later **Source edit**, before and after publishing, but not a **Source deletion**.
 
 **Clean draft**:
 A **Draft** with no **Failed links**, whose text fits Telegram's length limit (shorter for a post with media), and which is not a **Duplicate**. Only clean drafts auto-publish.
 
 **Duplicate**:
-A post picked up from a **Listened channel** whose set of **Product keys** equals that of another post of the same operator that arrived within the **Duplicate window**. It becomes a **Draft** that waits for the operator, with a note naming the earlier post and what happened to it. A post forwarded by hand is never a Duplicate, but a later pickup can be a Duplicate of it. See ADR-0008.
+A post picked up from a **Listened channel** whose set of **Product keys** equals that of another post of the same operator that arrived within the **Duplicate window**. It becomes a **Draft** that waits for the operator, with a note naming the earlier post and what happened to it. A post forwarded by hand is never a Duplicate, but a later pickup can be a Duplicate of it. A post removed by a **Source deletion** is forgotten, so a corrected repost is not a Duplicate of it. See ADR-0008.
 _Avoid_: Repeat, repost (a **Re-forward** is the deliberate one)
 
 **Duplicate window**:
@@ -120,3 +120,23 @@ _Avoid_: Rule, automation rule, preset
 
 **Re-forward**:
 The operator forwarding by hand a post that was already published. It is a deliberate repost and becomes a new draft; being forwarded by hand, it is never a **Duplicate**.
+
+### Following the source
+
+**Followed post**:
+A post picked up from a **Listened channel** whose *Follow edits and deletions* switch is on, for the length of the **Follow window**. While it is followed, a **Source edit** or **Source deletion** carries through to its post in the **Master channel** and in every **Destination channel** it was published to. A post forwarded by hand is never followed. See ADR-0009.
+_Avoid_: Tracked post, synced post, linked post
+
+**Follow window**:
+How long a post is a **Followed post**: 48 hours from pickup. It is fixed, not a setting.
+
+**Source edit**:
+A change the owner of a **Source channel** makes to a **Followed post**: its text, its media, or one item of an **Album**. The edited post is converted again. If the result has no **Failed links** and fits the length limit, it replaces the post everywhere without the operator's press, in both **Approval modes**; if not, nothing published changes and a note appears under the post in the Master channel. For a **Draft** still waiting, it replaces the draft's content and the draft keeps waiting. It is never applied to a **Hand-edited draft** or to what was published from one.
+_Avoid_: Hand edit (that is the operator's, in the Master channel), update
+
+**Source deletion**:
+The owner of a **Source channel** deleting a **Followed post**. The post is deleted from every **Destination channel** and from the **Master channel**, hand-edited or not, and a **Draft** still waiting is dropped. Deleting every item of an **Album** is a Source deletion; deleting one item removes only that item.
+_Avoid_: Reject (the operator's decision), unpublish
+
+**Deletion record**:
+What the **Review summary** or **Result line** becomes after a **Source deletion**: one line saying the source deleted the post and how many destination channels it was removed from, naming any where the deletion failed.
