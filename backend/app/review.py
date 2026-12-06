@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import drafts, duplicates, master_channel, publishing, publishing_settings
 from app.config import Settings
-from app.identity import resolve_operator
 from app.jobs import Jobs, tasks
 from app.links.conversion import Converter
 from app.links.drafts import (
@@ -397,7 +396,6 @@ async def _edit_summary(
 
 
 # Short notices shown to the presser (Telegram shows at most 200 characters).
-NOT_YOURS = "This isn't your draft."
 GONE = "This draft is no longer available."
 NOT_READY = "This draft isn't ready yet."
 ALREADY_PUBLISHING = "This draft is already being published."
@@ -410,9 +408,9 @@ REJECTED_SUMMARY = "Rejected. The draft was deleted."
 
 
 async def handle_press(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> None:
-    """Act on a review button. The presser must own the draft (whoever else is in the
-    master channel can look, not decide) and the draft must still be ready; otherwise
-    nothing changes and the presser gets a short notice."""
+    """Act on a review button. Whoever pressed it is not checked: anyone who can see the
+    draft where it is reviewed can decide it, for its operator (ADR-0010). The draft must
+    still be ready; otherwise nothing changes and the presser gets a short notice."""
     notice = await _act(db, jobs, press)
     await jobs.defer_answer_button(press.callback_query_id, notice)
 
@@ -425,15 +423,11 @@ async def _act(db: AsyncSession, jobs: Jobs, press: ButtonPress) -> str:
         return GONE
     if action not in (PUBLISH, PUBLISH_ANYWAY, RETRY, REJECT):
         return GONE
-    user_id = await resolve_operator(db, press.presser_id)
     # Lock the draft so two presses (a double tap) are decided one after the other.
     draft = await db.get(Draft, draft_id, with_for_update=True)
     if draft is None:
         await db.rollback()
         return GONE
-    if draft.user_id != user_id:
-        await db.rollback()
-        return NOT_YOURS
     if (status := draft.status) != drafts.DraftStatus.READY:
         await db.rollback()
         return ALREADY_PUBLISHING if status == drafts.DraftStatus.PUBLISHING else NOT_READY
