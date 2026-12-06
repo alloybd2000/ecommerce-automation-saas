@@ -155,4 +155,6 @@ python -m app.cli check-listen-notify                                # LISTEN/NO
 
 See [`docs/deployment-render.md`](../docs/deployment-render.md): Supabase, the backend
 Blueprint, the portal static site, the webhook, the cron and a live check. Listening needs
-a Render plan that never sleeps; the guide says what changes.
+a Render plan that never sleeps; the guide says what changes. For what differs per
+environment, see [`deployment-testing.md`](../docs/deployment-testing.md) and
+[`deployment-production.md`](../docs/deployment-production.md).

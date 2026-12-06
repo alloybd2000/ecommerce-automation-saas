@@ -1,5 +1,13 @@
 # Deploying to Render and Supabase
 
+These are the steps for every environment. Two shorter pages say what to do differently
+for each:
+
+- [deployment-testing.md](deployment-testing.md): a free environment for development and
+  testing, kept awake by a cron-job.org ping.
+- [deployment-production.md](deployment-production.md): the client's environment, on a
+  paid plan that never sleeps.
+
 This guide puts the system on free hosting, as [ADR-0002](adr/0002-render-free-tier-hosting.md)
 decides: the backend on a Render web service, the portal on a Render static site, and
 Postgres on Supabase. It's ticket 12 (`.scratch/sprint-1/issues/12-deploy-render-supabase.md`).
@@ -29,7 +37,10 @@ holds a Telegram connection open inside the backend, and a sleeping service drop
 posts in listened channels are then only picked up when something wakes the backend, and
 only if they are younger than the catch-up window (30 minutes by default). To listen
 reliably, put the web service on a paid plan
-([ADR-0002](adr/0002-render-free-tier-hosting.md), Phase 2 note). That switch, and
+([ADR-0002](adr/0002-render-free-tier-hosting.md), Phase 2 note;
+[deployment-production.md](deployment-production.md)). A test environment can stay on the
+free plan with a keep-awake ping ([deployment-testing.md](deployment-testing.md)). The
+switch to a paid plan, and
 removing the sleep notes from this guide, is sprint 2 ticket 01
 (`.scratch/sprint-2/issues/01-always-on-hosting.md`); `render.yaml` still says
 `plan: free` until it is done.
