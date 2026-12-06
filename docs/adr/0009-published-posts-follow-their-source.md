@@ -1,5 +1,5 @@
 ---
-Status: accepted (2026-12-06). Changes ADR-0006's "edits after the decision are ignored" for edits made by the source, and ADR-0008's "every outcome of the earlier post counts except failed" for posts their source deleted. Three points under "To verify" are not yet tested.
+Status: accepted (2026-12-06). To build: `.scratch/follow-the-source/`. Changes ADR-0006's "edits after the decision are ignored" for edits made by the source, and ADR-0008's "every outcome of the earlier post counts except failed" for posts their source deleted. Three points under "To verify" are not yet tested.
 ---
 
 # A post picked up from a listened channel follows its source for 48 hours
