@@ -70,6 +70,14 @@ class Settings(DatabaseSettings):
     album_quiet_seconds: float = 2.0
     album_max_wait_seconds: float = 10.0
 
+    # A draft still converting this long after anything was last done to it has lost its
+    # job (it failed for good, or was lost): /tick queues its conversion again.
+    converting_stuck_after_seconds: float = 10 * 60
+    # While more than this many of an operator's drafts are converting, a new one gets no
+    # "Converting…" message in the master channel: in a burst it would only use up the
+    # channel's turns. 0: every draft gets one.
+    converting_message_max_waiting: int = 5
+
     # Publishing rate limits (Telegram's guidance): per channel, one message per interval
     # and at most so many per window (an album counts once per item); and an overall
     # rate for the shared bot, which serves every operator.
@@ -77,6 +85,15 @@ class Settings(DatabaseSettings):
     publishing_channel_max_per_window: int = 20
     publishing_channel_window_seconds: float = 60.0
     publishing_bot_max_per_second: int = 25
+    # The same limits for what the bot sends to an operator's master channel (a draft's
+    # "Converting…", post and review summary; an auto-published draft's post and result
+    # line).
+    # They count toward the bot's overall rate too. Telegram states the per-minute figure
+    # for groups; for a channel it is a cautious guess, and it caps a master channel at
+    # about 7 drafts shown for review a minute. A 429 is waited out either way.
+    master_channel_interval_seconds: float = 1.0
+    master_channel_max_per_window: int = 20
+    master_channel_window_seconds: float = 60.0
 
     # A delivery still being sent after this long was interrupted (its process died): no
     # send takes longer, as Bot API calls time out after 10 s. Until then, another

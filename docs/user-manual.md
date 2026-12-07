@@ -200,7 +200,10 @@ longer than 30 min." The age counts from when the post was forwarded or picked u
    **Converting…** appears at once. Within a few seconds it makes way for the **draft**:
    the same text, formatting and media, with every Daraz link (shown in the text, behind
    text, or in a button) replaced by your affiliate link, at the same place, exactly as
-   it would be published. Under it comes the **review summary** (B5).
+   it would be published. Under it comes the **review summary** (B5). When many posts
+   arrive at once, such as at the start of a campaign, **Converting…** is left out and
+   the drafts appear one after another, a few a minute: Telegram limits how fast a bot
+   may post in one channel.
 
 If you set **Posts you forward by hand** to *Auto-publish when clean* (B8), a clean draft
 doesn't wait for you: it is posted in the master channel and published at once, with a
