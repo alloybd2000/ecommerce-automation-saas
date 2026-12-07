@@ -62,6 +62,11 @@ class FakeTelegram:
     _broken: defaultdict[str, int] = field(default_factory=lambda: defaultdict(int))
     _while_next: dict[str, Callable[[], Awaitable[None]]] = field(default_factory=dict)
     channels: dict[int, FakeChannel] = field(default_factory=dict)
+    # Telegram's own limit on what a channel may be sent (enforce_channel_limit), when
+    # each channel last got a message that counted, and the requests refused for it.
+    _channel_limit: tuple[int, float] | None = None
+    _counted: defaultdict[int, deque[float]] = field(default_factory=lambda: defaultdict(deque))
+    rate_limited: list[SentRequest] = field(default_factory=list)
     # (chat ID, message ID) of messages the bot deleted.
     deleted: set[tuple[int, int]] = field(default_factory=set)
 
@@ -93,6 +98,28 @@ class FakeTelegram:
         router.route(url__startswith=f"{self.api_base}/bot{self.token}/").mock(
             side_effect=self._handle
         )
+
+    def enforce_channel_limit(self, *, max_messages: int, per_seconds: float) -> None:
+        """Refuse with a 429, as Telegram does, a message sent to a channel that has had
+        `max_messages` within `per_seconds` (an album counts once per item)."""
+        self._channel_limit = (max_messages, per_seconds)
+
+    def _over_the_limit(self, method: str, payload: dict[str, Any]) -> bool:
+        chat_id = payload.get("chat_id")
+        if self._channel_limit is None or not method.startswith("send"):
+            return False
+        if not isinstance(chat_id, int) or chat_id >= 0:
+            return False
+        max_messages, per_seconds = self._channel_limit
+        now = time.monotonic()
+        counted = self._counted[chat_id]
+        while counted and counted[0] <= now - per_seconds:
+            counted.popleft()
+        items = len(payload["media"]) if method == "sendMediaGroup" else 1
+        if len(counted) + items > max_messages:
+            return True
+        counted.extend([now] * items)
+        return False
 
     def fail_next(
         self, method: str, *, status: int, description: str, retry_after: int | None = None
@@ -164,6 +191,9 @@ class FakeTelegram:
             self.requests.append(SentRequest(method, payload, delivered=False))
             raise RuntimeError(f"unexpected error in {method}")
         failure = self._failures[method].popleft() if self._failures[method] else None
+        if failure is None and self._over_the_limit(method, payload):
+            failure = _Failure(429, "Too Many Requests: retry after 1", retry_after=1)
+            self.rate_limited.append(SentRequest(method, payload, delivered=False))
         sent = SentRequest(method, payload, delivered=failure is None)
         self.requests.append(sent)
         async with self._arrived:

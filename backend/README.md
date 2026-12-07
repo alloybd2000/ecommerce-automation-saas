@@ -142,6 +142,13 @@ accounts are a fake MTProto client passed to `create_app` (`tests/fake_mtproto.p
 test opens a real Telegram connection. Tests run the jobs until the queue is empty before asserting: one at a time with
 `run_jobs`, or as production does, each queue with its own worker, with `run_workers`.
 
+One test is left out of the plain run because it takes a while:
+`docker compose run --rm backend pytest -m burst -s` sends a campaign burst through the
+whole pipeline (150 posts from 50 listened channels, with Telegram's limits shortened
+sixty times and enforced by the fake) and prints how fast it got through. It fails if a
+post is lost or sent twice, if Telegram had to answer 429, or if throughput falls below
+its floor (`tests/test_burst.py`).
+
 ## Operations
 
 ```sh

@@ -26,9 +26,11 @@ MAX_RETRIES = 3
 # (MustWait): it is waited out this often before the job gives up, whatever else went
 # wrong meanwhile.
 MAX_RATE_LIMIT_RETRIES = 20
-# A draft waiting for its master channel's turn comes back after the wait, a little later
-# each time, so a long queue of them doesn't keep the workers busy asking. At most this.
-MAX_TURN_WAIT_SECONDS = 10 * 60.0
+# A draft waiting for its master channel's turn comes back after the wait, later the
+# second and third time, so a long queue of them doesn't keep the workers busy asking.
+# No later than this many times the wait: or the last drafts of a burst would stay away
+# long after the channel has room.
+MAX_TURN_WAIT_FACTOR = 3
 
 # Each queue has a worker of its own, so a job never waits behind another queue's jobs:
 # a button is answered while posts convert, and publishing starts while they convert.
@@ -37,9 +39,14 @@ PUBLISHING_QUEUE = "publishing"
 # Everything quick: button answers, notes, alerts, edits, checks. Procrastinate's
 # default queue, so jobs queued before the queues were split are still run.
 REPLIES_QUEUE = "default"
+# An auto-published draft's post and result line, sent once its master channel has room.
+# They wait for the channel's turn: among the quick jobs they would hold up a button's
+# answer, and among the conversions they would take the place of a draft.
+RESULTS_QUEUE = "results"
 _QUEUE_OF = {
     "send_preview": CONVERSION_QUEUE,
     "flush_album": CONVERSION_QUEUE,
+    "auto_result": RESULTS_QUEUE,
     "publish": PUBLISHING_QUEUE,
 }
 # Which finished jobs are deleted: those that succeeded. Failed ones are kept, to be
@@ -204,6 +211,7 @@ class Jobs:
         workers = {
             CONVERSION_QUEUE: settings.jobs_conversion_concurrency,
             PUBLISHING_QUEUE: settings.jobs_publishing_concurrency,
+            RESULTS_QUEUE: settings.jobs_results_concurrency,
             REPLIES_QUEUE: settings.jobs_replies_concurrency,
         }
         assert len(workers) == JOB_QUEUE_COUNT
@@ -223,7 +231,7 @@ class Jobs:
         """Convert and show the draft once its master channel has room: after
         `wait_seconds`, stretched by the times it has waited for that already
         (`turn_waits`)."""
-        delay = min(wait_seconds * (1 + turn_waits), MAX_TURN_WAIT_SECONDS)
+        delay = wait_seconds * min(1 + turn_waits, MAX_TURN_WAIT_FACTOR)
         with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
             await self._app.configure_task(
                 "send_preview",

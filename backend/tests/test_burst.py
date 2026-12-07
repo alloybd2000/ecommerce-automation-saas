@@ -1,0 +1,246 @@
+"""A campaign burst through the whole pipeline (campaign-burst ticket 11): every source
+posts at once, with the same products over and over. Run with `pytest -m burst`.
+
+Time is shortened fifteen times: a channel may get 20 messages in four seconds here,
+where Telegram allows 20 a minute, and the fake Telegram answers 429 to one that gets
+more. Four seconds is longer than a job waits for a channel's turn on the spot (three),
+so drafts let go of their worker and come back, as they do in a real burst. The workers
+run as in production, each queue with its own."""
+
+import asyncio
+import time
+from collections import Counter
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from sqlalchemy import text
+
+from tests.conftest import OPERATOR_TELEGRAM_ID, LogIn, Portal, Webhook, master_channel_of
+from tests.fake_daraz import FakeDaraz
+from tests.fake_mtproto import FakeMtproto, FakePost
+from tests.fake_telegram import FakeTelegram
+from tests.review_helpers import press
+from tests.test_auto_publish import DESTINATIONS, with_destinations
+from tests.test_daraz_expiry import SESSION, connect
+from tests.test_listened_posts import PHONE, listening
+
+SOURCES = 50
+POSTS_PER_SOURCE = 3
+PRODUCTS = 40
+POSTS = SOURCES * POSTS_PER_SOURCE
+# A minute of Telegram's limits passes in this many seconds.
+MINUTE = 4.0
+# How long the whole burst may take to get through.
+DEADLINE_SECONDS = 600.0
+# What the pipeline must manage, in posts a (shortened) minute: about half of the slowest
+# of the first green runs, so that it fails on a real slowdown and not on a slow machine.
+# Shown in the master channel: 4.2 to 9.3 measured. Its limit allows about 9 (every draft
+# is two or three messages there); drafts that waited for their turn sometimes come back
+# after it has passed, which is what the lower figures are (ticket 12).
+# Published by the first post of each product: 9.0 to 18.5 measured.
+CONVERSION_FLOOR = 2.0
+PUBLISHING_FLOOR = 4.5
+
+pytestmark = [
+    pytest.mark.burst,
+    pytest.mark.settings(
+        telegram_bot_username="helper_test_bot",
+        master_channel_interval_seconds=0.01,
+        master_channel_max_per_window=20,
+        master_channel_window_seconds=MINUTE,
+        publishing_channel_interval_seconds=0.01,
+        publishing_channel_max_per_window=20,
+        publishing_channel_window_seconds=MINUTE,
+        publishing_bot_max_per_second=1500,
+        publishing_rights_check_reuse_seconds=300,
+        merchant_call_gap_min_seconds=0.01,
+        merchant_call_gap_max_seconds=0.02,
+        listener_forward_gap_seconds=0.005,
+        converting_message_max_waiting=5,
+        # An album's parts arrive while the workers run: they wait for each other.
+        album_quiet_seconds=0.3,
+    ),
+]
+
+
+def source(n: int) -> int:
+    return -1003000000000 - n
+
+
+def product(n: int) -> str:
+    return f"https://www.daraz.com.bd/products/deal-i{700000 + n}.html"
+
+
+def burst_post(n: int) -> tuple[FakePost, ...]:
+    """The nth post of the burst: one of forty products, so most posts repeat one that
+    another source posted already. Every tenth is an album of two photos."""
+    url = product(n % PRODUCTS)
+    caption = f"Deal {n}: {url}"
+    link = [{"type": "url", "offset": len(caption) - len(url), "length": len(url)}]
+    message_id = 100 + 2 * (n // SOURCES)
+    if n % 10 == 0:
+        return (
+            FakePost(message_id, text=caption, entities=link, photo=f"photo-{n}-a"),
+            FakePost(message_id + 1, photo=f"photo-{n}-b"),
+        )
+    return (FakePost(message_id, text=caption, entities=link),)
+
+
+async def listening_to_every_source(
+    log_in: LogIn, fake_mtproto: FakeMtproto, fake_telegram: FakeTelegram, fake_daraz: FakeDaraz
+) -> Portal:
+    """An operator listening to fifty channels in auto mode, with Daraz connected and
+    three destination channels."""
+    portal = await listening(log_in, fake_mtproto, channels=())
+    await with_destinations(portal, fake_telegram)
+    await connect(portal, fake_daraz, SESSION)
+    for n in range(SOURCES):
+        fake_mtproto.join(PHONE, source(n), f"Source {n}")
+        switched = await portal.set_listened_channel(
+            source(n), listening=True, approval_mode="auto_when_clean"
+        )
+        assert switched.status_code == 200, switched.text
+    return portal
+
+
+def _caption(payload: dict[str, Any]) -> str:
+    """The text a post was sent with, wherever its method carries it."""
+    if "media" in payload:
+        return str(payload["media"][0]["caption"])
+    return str(payload.get("text") or payload.get("caption"))
+
+
+async def until(condition: Callable[[], bool], *, within: float) -> bool:
+    """Whether `condition` comes true within so many seconds."""
+    try:
+        async with asyncio.timeout(within):
+            while not condition():  # noqa: ASYNC110 (what is watched has no event)
+                await asyncio.sleep(0.02)
+    except TimeoutError:
+        return False
+    return True
+
+
+async def unfinished(app: FastAPI) -> tuple[int, int]:
+    """Drafts still being worked on, and jobs still waiting or running."""
+    async with app.state.sessionmaker() as db:
+        drafts = await db.scalar(
+            text(
+                "SELECT count(*) FROM drafts "
+                "WHERE status IN ('collecting', 'converting', 'publishing')"
+            )
+        )
+        jobs = await db.scalar(
+            text("SELECT count(*) FROM procrastinate_jobs WHERE status IN ('todo', 'doing')")
+        )
+    return int(drafts or 0), int(jobs or 0)
+
+
+async def test_a_campaign_burst_gets_through_whole_and_within_telegrams_limits(
+    app: FastAPI,
+    log_in: LogIn,
+    send_update: Webhook,
+    fake_mtproto: FakeMtproto,
+    fake_telegram: FakeTelegram,
+    fake_daraz: FakeDaraz,
+) -> None:
+    await listening_to_every_source(log_in, fake_mtproto, fake_telegram, fake_daraz)
+    master = master_channel_of(OPERATOR_TELEGRAM_ID)
+    # A little looser than the app's own limit, for the time a message takes to arrive.
+    fake_telegram.enforce_channel_limit(max_messages=20, per_seconds=0.8 * MINUTE)
+    app.state.jobs.start_worker()
+    heard = False
+
+    async def hear_the_burst() -> None:
+        nonlocal heard
+        # Every source's first post together, then their second, then their third.
+        for round_ in range(POSTS_PER_SOURCE):
+            await asyncio.gather(
+                *(
+                    fake_mtproto.post(source(n % SOURCES), *burst_post(n))
+                    for n in range(round_ * SOURCES, (round_ + 1) * SOURCES)
+                )
+            )
+        heard = True
+
+    async def telegram_delivers_the_forwards() -> None:
+        while not heard or fake_mtproto.undelivered():
+            for forward in fake_mtproto.undelivered():
+                for update in fake_mtproto.bot_updates(forward):
+                    assert (await send_update(update)).status_code == 200
+            await asyncio.sleep(0.01)
+
+    started = time.monotonic()
+    hearing = asyncio.create_task(hear_the_burst())
+    delivering = asyncio.create_task(telegram_delivers_the_forwards())
+
+    # In the middle of it, the operator rejects the first Duplicate shown for review.
+    assert await until(lambda: bool(fake_telegram.review_summaries()), within=120)
+    waiting_at_the_press = await unfinished(app)
+    pressed = time.monotonic()
+    await press(
+        send_update, fake_telegram.review_summaries()[0], "Reject", presser=OPERATOR_TELEGRAM_ID
+    )
+    assert await until(lambda: bool(fake_telegram.calls("answerCallbackQuery")), within=5)
+    answered_after = time.monotonic() - pressed
+
+    await asyncio.gather(hearing, delivering)
+    deadline = started + DEADLINE_SECONDS
+    while time.monotonic() < deadline:
+        if await unfinished(app) == (0, 0):
+            break
+        await asyncio.sleep(0.1)
+    elapsed = time.monotonic() - started
+
+    # Every post heard reached the bot, and none is left half-done: what remains are the
+    # Duplicates waiting for the operator (one was rejected), and no job failed.
+    assert len(fake_mtproto.forwards) == POSTS
+    assert await unfinished(app) == (0, 0)
+    async with app.state.sessionmaker() as db:
+        drafts_left = (
+            await db.execute(text("SELECT status, count(*) FROM drafts GROUP BY status"))
+        ).all()
+        failed_jobs = await db.scalar(
+            text("SELECT count(*) FROM procrastinate_jobs WHERE status = 'failed'")
+        )
+    assert [tuple(row) for row in drafts_left] == [("ready", POSTS - PRODUCTS - 1)]
+    assert failed_jobs == 0
+    # One post of each product is published; the rest are Duplicates, shown for review.
+    to_destinations = [
+        r
+        for r in fake_telegram.requests
+        if r.delivered and r.method.startswith("send") and r.payload.get("chat_id") in DESTINATIONS
+    ]
+    per_destination = Counter(r.payload["chat_id"] for r in to_destinations)
+    assert per_destination == dict.fromkeys(DESTINATIONS, PRODUCTS)
+    assert len(fake_telegram.review_summaries()) == POSTS - PRODUCTS
+    # Each delivery went out once: no destination got the same post twice.
+    sent = Counter((r.payload["chat_id"], _caption(r.payload)) for r in to_destinations)
+    assert len(sent) == len(DESTINATIONS) * PRODUCTS
+    assert max(sent.values()) == 1
+    # Daraz was asked once for each product.
+    assert sorted(call.product_url for call in fake_daraz.calls) == sorted(
+        product(n) for n in range(PRODUCTS)
+    )
+    # Telegram never had to say "too many requests". The button was pressed with work
+    # waiting, and answered at once: not after a wait for a channel's turn (up to 3 s).
+    assert fake_telegram.rate_limited == []
+    assert waiting_at_the_press != (0, 0)
+    assert answered_after < 0.5
+    # Throughput, in posts a (shortened) minute.
+    shown = [
+        r.at
+        for r in fake_telegram.requests
+        if r.delivered and r.method.startswith("send") and r.payload.get("chat_id") == master
+    ]
+    converted_per_minute = POSTS / ((max(shown) - started) / MINUTE)
+    published_per_minute = PRODUCTS / ((max(r.at for r in to_destinations) - started) / MINUTE)
+    print(
+        f"\nburst: {POSTS} posts in {elapsed:.1f} s; shown at {converted_per_minute:.1f} "
+        f"and published at {published_per_minute:.1f} posts a shortened minute; "
+        f"button answered after {answered_after * 1000:.0f} ms"
+    )
+    assert converted_per_minute >= CONVERSION_FLOOR
+    assert published_per_minute >= PUBLISHING_FLOOR

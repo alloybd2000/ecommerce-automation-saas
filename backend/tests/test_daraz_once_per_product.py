@@ -93,7 +93,8 @@ async def test_a_draft_whose_link_is_known_does_not_wait_behind_drafts_asking_da
         for r in fake_telegram.requests
         if r.method == "sendMessage" and ": " in r.payload.get("text", "")
     }
-    assert shown_at["Known again"] < shown_at["New 2"]
+    # Whichever of the two new drafts asked Daraz second, the known one did not wait for it.
+    assert shown_at["Known again"] < max(shown_at["New 1"], shown_at["New 2"])
     assert len(fake_daraz.calls) == 3
 
 
