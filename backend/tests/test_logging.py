@@ -1,28 +1,8 @@
-import io
 import json
-import logging
-from collections.abc import Callable, Iterator
-from typing import Any
 
-import pytest
-
-from app.log import configure_logging
-from tests.conftest import BOT_TOKEN, RunJobs, Webhook
+from tests.conftest import BOT_TOKEN, LogLines, RunJobs, Webhook
 from tests.fake_telegram import FakeTelegram
 from tests.updates import forwarded_post
-
-LogLines = Callable[[], list[dict[str, Any]]]
-
-
-@pytest.fixture
-def log_lines() -> Iterator[LogLines]:
-    """Configures the app's JSON logging into a buffer; call to read the lines so far."""
-    root = logging.getLogger()
-    saved_handlers, saved_level = root.handlers[:], root.level
-    stream = io.StringIO()
-    configure_logging("INFO", stream=stream)
-    yield lambda: [json.loads(line) for line in stream.getvalue().splitlines()]
-    root.handlers, root.level = saved_handlers, saved_level
 
 
 async def test_logs_about_a_forward_carry_its_draft_and_operator(
