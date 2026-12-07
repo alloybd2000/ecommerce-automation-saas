@@ -90,6 +90,8 @@ def settings(database_url: str, request: pytest.FixtureRequest) -> Settings:
         merchant_call_gap_max_seconds=0,
         # No pause between two messages to a master channel, unless a test is about it.
         master_channel_interval_seconds=0,
+        # A listener forwards without pausing between posts, unless a test is about it.
+        listener_forward_gap_seconds=0,
         # Every draft says "Converting…", however many wait, unless a test is about that.
         converting_message_max_waiting=0,
     )

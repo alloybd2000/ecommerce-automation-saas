@@ -176,6 +176,15 @@ worker and comes back. Telegram states 20 a minute for groups; for a channel the
 is a cautious guess. Raise `MASTER_CHANNEL_MAX_PER_WINDOW` to try more: if Telegram
 answers 429, the bot waits as long as it says, and that costs none of a job's retries.
 
+### The listener in a burst
+
+A listener account forwards posts to the bot one at a time, `LISTENER_FORWARD_GAP_SECONDS`
+(1) apart. When Telegram asks the account to wait (FloodWait), all its forwards wait: up
+to `LISTENER_FLOOD_WAIT_MAX_SECONDS` (300) on the spot, longer in the background. A post
+still waiting after the operator's catch-up window is given up, and the operator gets one
+line saying how many. While posts wait, the log says how many once per
+`LISTENER_CHECK_SECONDS` (60): `listened posts waiting to be forwarded`.
+
 A job whose process was killed mid-run is queued again once its worker has sent no
 heartbeat for `JOBS_STALLED_AFTER_SECONDS` (30).
 

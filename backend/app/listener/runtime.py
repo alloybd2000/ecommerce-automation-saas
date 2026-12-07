@@ -67,7 +67,10 @@ class Listener:
             adapters=enabled_adapters(),
             flood_wait_max_seconds=settings.listener_flood_wait_max_seconds,
         )
+        self._line = pickups.ForwardLine(gap_seconds=settings.listener_forward_gap_seconds)
         self._tasks: dict[uuid.UUID, asyncio.Task[None]] = {}
+        # Each operator's line of forwards being worked apart from the posts being heard.
+        self._line_tasks: dict[uuid.UUID, asyncio.Task[None]] = {}
         self._live: dict[uuid.UUID, tuple[Client, ActiveSession]] = {}
         # Set while the operator's listener is connected (`_live` holds its client).
         self._connected: dict[uuid.UUID, asyncio.Event] = {}
@@ -250,7 +253,14 @@ class Listener:
                 if done:
                     break
                 await client.check()
+                await self._log_waiting(user_id)
+                self._work_line_apart(user_id, client)
         finally:
+            line_task = self._line_tasks.pop(user_id, None)
+            if line_task is not None and line_task is not asyncio.current_task():
+                line_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await line_task
             if not listening.done():
                 listening.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -266,15 +276,58 @@ class Listener:
             client,
             user_id,
             self._forwarding,
+            self._line,
             window=timedelta(minutes=window),
         )
+        # Posts left in line by an earlier connection, in channels with nothing new.
+        self._work_line_apart(user_id, client)
+
+    def _work_line_apart(self, user_id: uuid.UUID, client: Client) -> None:
+        """Have the operator's line of forwards worked (posts Telegram made the account
+        wait for), without waiting for it: a long line must not hold up the listener's
+        checks. Nothing when it is being worked this way already."""
+        running = self._line_tasks.get(user_id)
+        if running is None or running.done():
+            self._line_tasks[user_id] = asyncio.create_task(
+                self._work_line(user_id, client), name=f"listener-line-{user_id}"
+            )
+
+    async def _work_line(self, user_id: uuid.UUID, client: Client) -> None:
+        with log_context(operator_id=user_id):
+            try:
+                await self._line.work(
+                    self._sessionmaker, self._jobs, client, user_id, self._forwarding
+                )
+            except LoginRefused as refused:
+                live = self._live.get(user_id)
+                if refused.refusal is Refusal.SESSION_ENDED and live is not None:
+                    await self._session_ended(user_id, live[1], refused.reason)
+                else:
+                    logger.warning("listener's waiting forwards not made: %s", refused.reason)
+            except TelegramUnreachable as unreachable:
+                logger.warning("listener's waiting forwards not made: %s", unreachable)
+            except Exception:
+                logger.exception("listener's waiting forwards not made")
+
+    async def _log_waiting(self, user_id: uuid.UUID) -> None:
+        """Say how many of the operator's posts wait to be forwarded, while any does."""
+        try:
+            count, oldest_seconds = await self._line.waiting(self._sessionmaker, user_id)
+        except Exception:
+            logger.exception("listener's waiting forwards not counted")
+            return
+        if count:
+            with log_context(
+                operator_id=user_id, waiting=count, oldest_seconds=round(oldest_seconds)
+            ):
+                logger.info("listened posts waiting to be forwarded")
 
     async def _on_post(self, user_id: uuid.UUID, client: Client, post: ChannelPost) -> None:
         if post.chat_id not in self._chats.get(user_id, frozenset()):
             return
         try:
             await pickups.handle_post(
-                self._sessionmaker, self._jobs, client, user_id, post, self._forwarding
+                self._sessionmaker, self._jobs, client, user_id, post, self._forwarding, self._line
             )
         except LoginRefused as refused:
             live = self._live.get(user_id)

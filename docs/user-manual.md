@@ -448,6 +448,7 @@ In the operator chat (your chat with the bot), which now only gets alerts and no
 | `⚠ Drafts are waiting: …` | You have no master channel, the bot can't post in it, or it was made public (B2). |
 | `Your master channel is working again; skipped 3 drafts held longer than 30 min.` | Held drafts older than the catch-up window were not posted (B2). |
 | `Listener was offline about 2 h; skipped 3 posts older than 30 min.` | After a restart, some missed deal posts were older than the catch-up window and were not picked up. |
+| `Telegram slowed your listener account down; skipped 3 posts that waited more than 30 min.` | So many posts arrived at once that Telegram made your listener account wait. Posts still waiting after the catch-up window were not picked up. |
 | `Skipped 3 Daraz posts from listened channels while your Daraz connection was expired.` | While Daraz was expired (B4), listened Daraz posts were skipped instead of becoming drafts with failed links. You get this once Daraz works again. |
 
 ### B9. If the bot doesn't reply

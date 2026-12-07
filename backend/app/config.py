@@ -150,7 +150,10 @@ class Settings(DatabaseSettings):
     listener_check_seconds: float = 60.0
     # Run the listener (operators' connected accounts, listening) in this process.
     listener_run: bool = True
-    # A forward Telegram asks to delay longer than this is given up (and logged).
+    # A listener account's forwards to the bot go one at a time, this far apart.
+    listener_forward_gap_seconds: float = 1.0
+    # A wait Telegram asks of a listener account (FloodWait) up to this long is waited
+    # out on the spot; a longer one makes its forwards wait, and they follow after it.
     listener_flood_wait_max_seconds: float = 5 * 60
     # A forward reaching the bot is matched to the listener's pickup of the post if its
     # latest forward attempt started at most this long ago; pickups are kept this long.
