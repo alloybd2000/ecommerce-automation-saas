@@ -35,8 +35,9 @@ class Limits:
 
 @dataclass
 class SendRateLimiter:
-    """Ask `delay` how long a post must wait, and `take` its slots right before sending.
-    Both are synchronous, so nothing can slip in between them on the event loop."""
+    """Ask `delay` how long a post must wait, and `reserve` its slots right before
+    sending. `reserve` is synchronous: it checks and takes in one step, so of several
+    jobs on the event loop only one gets a free slot."""
 
     limits: Limits
     clock: Callable[[], float] = time.monotonic
@@ -65,12 +66,17 @@ class SendRateLimiter:
             0.0,
         )
 
-    def take(self, chat_id: int, items: int = 1) -> None:
-        """Count a post of `items` messages to `chat_id` as sent now."""
+    def reserve(self, chat_id: int, items: int = 1) -> float:
+        """Count a post of `items` messages to `chat_id` as sent now if it may go now
+        (returns 0); otherwise take nothing and return the seconds it must wait."""
+        wait = self.delay(chat_id, items)
+        if wait > 0:
+            return wait
         now = self.clock()
         self._channel_sent[chat_id].extend([now] * items)
         self._bot_sent.extend([now] * items)
         self._next_allowed[chat_id] = now + items * self.limits.channel_interval_seconds
+        return 0.0
 
 
 def _window_wait(sent: deque[float], now: float, window: float, limit: int, items: int) -> float:

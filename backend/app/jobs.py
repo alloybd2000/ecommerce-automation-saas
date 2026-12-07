@@ -9,10 +9,11 @@ from typing import Any
 
 import procrastinate
 import psycopg_pool
+from procrastinate.app import WorkerOptions
 from procrastinate.jobs import Job
 from procrastinate.retry import BaseRetryStrategy, RetryDecision
 
-from app.config import Settings
+from app.config import JOB_QUEUE_COUNT, Settings
 from app.telegram.client import TelegramError
 
 logger = logging.getLogger(__name__)
@@ -20,6 +21,29 @@ logger = logging.getLogger(__name__)
 tasks = procrastinate.Blueprint()
 
 MAX_RETRIES = 3
+
+# Each queue has a worker of its own, so a job never waits behind another queue's jobs:
+# a button is answered while posts convert, and publishing starts while they convert.
+CONVERSION_QUEUE = "conversion"
+PUBLISHING_QUEUE = "publishing"
+# Everything quick: button answers, notes, alerts, edits, checks. Procrastinate's
+# default queue, so jobs queued before the queues were split are still run.
+REPLIES_QUEUE = "default"
+_QUEUE_OF = {
+    "send_preview": CONVERSION_QUEUE,
+    "flush_album": CONVERSION_QUEUE,
+    "publish": PUBLISHING_QUEUE,
+}
+# Which finished jobs are deleted: those that succeeded. Failed ones are kept, to be
+# looked at.
+_DELETE_FINISHED_JOBS = "successful"
+
+
+def _draft_lock(draft_id: uuid.UUID) -> dict[str, Any]:
+    """Jobs working on one draft run one at a time, whichever queues they are in. One
+    scheduled for later (a publish waiting for the rate limits) doesn't hold up the
+    others meanwhile."""
+    return {"lock": f"draft:{draft_id}", "lock_mode": "mutex"}
 
 
 class TransientErrorRetry(BaseRetryStrategy):
@@ -49,7 +73,7 @@ class TransientErrorRetry(BaseRetryStrategy):
 
 
 class Jobs:
-    """Enqueues jobs and runs the worker that executes them.
+    """Enqueues jobs and runs the workers that execute them, one per queue.
 
     `dependencies` is handed to every task through the job context, so tasks use the
     same database and Telegram client as the web side.
@@ -62,6 +86,8 @@ class Jobs:
         # (and /health can report the problem) even while the database is unreachable.
         self._pool = psycopg_pool.AsyncConnectionPool(
             settings.libpq_url,
+            min_size=1,
+            max_size=settings.jobs_pool_size,
             kwargs={"prepare_threshold": None},
             open=False,
             check=psycopg_pool.AsyncConnectionPool.check_connection,
@@ -72,41 +98,108 @@ class Jobs:
         # task objects are shared between App instances; each Jobs reapplies its policy.
         delay = settings.jobs_retry_base_delay_seconds
         retry = TransientErrorRetry(base_delay_seconds=delay)
-        for task in self._app.tasks.values():
+        for name, task in self._app.tasks.items():
             task.retry_strategy = retry
+            task.queue = _QUEUE_OF.get(name, REPLIES_QUEUE)
         # Publishing is safe to run again after any error: it never sends twice.
         self._app.tasks["publish"].retry_strategy = TransientErrorRetry(
             base_delay_seconds=delay, any_error=True
         )
-        self._worker_task: asyncio.Task[None] | None = None
+        self._worker_tasks: list[asyncio.Task[None]] = []
 
     async def open(self) -> None:
         await self._pool.open(wait=False)
         await self._app.open_async(pool=self._pool)
 
     async def close(self) -> None:
-        if self._worker_task is not None:
-            self._worker_task.cancel()
+        for task in self._worker_tasks:
+            task.cancel()
+        for task in self._worker_tasks:
             with contextlib.suppress(asyncio.CancelledError):
-                await self._worker_task
-            self._worker_task = None
+                await task
+        self._worker_tasks = []
         await self._app.close_async()
         await self._pool.close()
 
     def start_worker(self) -> None:
-        """Run the worker in the background for the lifetime of the process."""
-        self._worker_task = asyncio.create_task(self._supervise_worker(), name="jobs-worker")
+        """Run each queue's worker in the background for the lifetime of the process."""
+        self._worker_tasks = [
+            asyncio.create_task(
+                self._supervise_worker(queue, concurrency), name=f"jobs-worker-{queue}"
+            )
+            for queue, concurrency in self._workers().items()
+        ]
+        self._worker_tasks.append(
+            asyncio.create_task(self._keep_requeueing_stalled(), name="jobs-requeue-stalled")
+        )
+
+    async def requeue_stalled(self) -> None:
+        """Queue again the jobs left running by a worker that is gone (its process was
+        killed). Such a job would otherwise hold its draft's lock for good, and no job
+        for that draft could ever run. Every job here is safe to run again.
+
+        A worker counts as gone once it has sent no heartbeat for
+        `jobs_stalled_after_seconds`, so the jobs of a process still alive (the old one,
+        during a deploy) are left alone."""
+        manager = self._app.job_manager
+        stalled = await manager.get_stalled_jobs(
+            seconds_since_heartbeat=self._settings.jobs_stalled_after_seconds
+        )
+        for job in stalled:
+            try:
+                await manager.retry_job(job)
+            except Exception:
+                # The same job is queued already (its queueing lock is taken): this one
+                # only has to let go of the draft.
+                await manager.finish_job(job, procrastinate.jobs.Status.FAILED, delete_job=True)
+            logger.warning("requeued %s, left running by a worker that is gone", job.task_name)
+
+    async def _keep_requeueing_stalled(self) -> None:
+        while True:
+            await asyncio.sleep(self._settings.jobs_stalled_after_seconds)
+            try:
+                await self.requeue_stalled()
+            except Exception:
+                logger.exception("could not look for stalled jobs")
 
     async def run_until_idle(self) -> None:
-        """Run jobs until the queue is empty, then return. Used by tests."""
-        await self._run_worker(wait=False)
+        """Run jobs one at a time, whatever their queue, until none is left, then
+        return. Used by tests: their calls then come in a set order."""
+        await self._run_worker(wait=False, queues=None, concurrency=1)
+
+    async def run_workers_until_idle(self) -> None:
+        """Run jobs as `start_worker` does, each queue with its own worker and
+        concurrency, until none is due, then return. Used by tests."""
+        while True:
+            await asyncio.gather(
+                *(
+                    self._run_worker(wait=False, queues=[queue], concurrency=concurrency)
+                    for queue, concurrency in self._workers().items()
+                )
+            )
+            # A worker may have stopped just before another queued a job for it.
+            now = datetime.now(UTC)
+            waiting = await self._app.job_manager.list_jobs_async(status="todo")
+            if not any(job.scheduled_at is None or job.scheduled_at <= now for job in waiting):
+                return
+
+    def _workers(self) -> dict[str, int]:
+        """How many jobs of each queue run at once."""
+        settings = self._settings
+        workers = {
+            CONVERSION_QUEUE: settings.jobs_conversion_concurrency,
+            PUBLISHING_QUEUE: settings.jobs_publishing_concurrency,
+            REPLIES_QUEUE: settings.jobs_replies_concurrency,
+        }
+        assert len(workers) == JOB_QUEUE_COUNT
+        return workers
 
     async def defer_send_preview(self, draft_id: uuid.UUID) -> None:
         # The queueing lock keeps a redelivered webhook from queueing a second job
         # while the first one is still waiting.
         with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
             await self._app.configure_task(
-                "send_preview", queueing_lock=f"send_preview:{draft_id}"
+                "send_preview", queueing_lock=f"send_preview:{draft_id}", **_draft_lock(draft_id)
             ).defer_async(draft_id=str(draft_id))
 
     async def defer_flush_album(self, draft_id: uuid.UUID, *, in_seconds: float) -> None:
@@ -115,6 +208,7 @@ class Jobs:
             await self._app.configure_task(
                 "flush_album",
                 queueing_lock=f"flush_album:{draft_id}",
+                **_draft_lock(draft_id),
                 schedule_in={"seconds": in_seconds},
             ).defer_async(draft_id=str(draft_id))
 
@@ -126,6 +220,7 @@ class Jobs:
             await self._app.configure_task(
                 "publish",
                 queueing_lock=f"publish:{draft_id}",
+                **_draft_lock(draft_id),
                 schedule_in={"seconds": in_seconds},
             ).defer_async(draft_id=str(draft_id), announce=announce)
 
@@ -155,7 +250,9 @@ class Jobs:
         per draft: several edits in a row redraw once)."""
         with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
             await self._app.configure_task(
-                "redraw_summary", queueing_lock=f"redraw_summary:{draft_id}"
+                "redraw_summary",
+                queueing_lock=f"redraw_summary:{draft_id}",
+                **_draft_lock(draft_id),
             ).defer_async(draft_id=str(draft_id))
 
     async def defer_edit_message(self, chat_id: int, message_id: int, text: str) -> None:
@@ -232,27 +329,33 @@ class Jobs:
                 "access_request_alert", queueing_lock=f"access_request_alert:{telegram_user_id}"
             ).defer_async(telegram_user_id=telegram_user_id)
 
-    async def _supervise_worker(self) -> None:
-        """Keep the worker running, restarting it with backoff if it crashes
+    async def _supervise_worker(self, queue: str, concurrency: int) -> None:
+        """Keep a queue's worker running, restarting it with backoff if it crashes
         (for example when the database connection drops)."""
         delay = 1.0
         while True:
             try:
-                await self._run_worker(wait=True)
+                await self._run_worker(wait=True, queues=[queue], concurrency=concurrency)
                 return
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception("job worker stopped unexpectedly; restarting")
+                logger.exception("job worker for the %s queue stopped; restarting", queue)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 60.0)
 
-    async def _run_worker(self, *, wait: bool) -> None:
-        await self._app.run_worker_async(
-            wait=wait,
-            install_signal_handlers=False,
-            listen_notify=self._settings.jobs_listen_notify,
-            fetch_job_polling_interval=self._settings.jobs_polling_interval_seconds,
-            abort_job_polling_interval=self._settings.jobs_polling_interval_seconds,
-            additional_context=self._dependencies,
-        )
+    async def _run_worker(self, *, wait: bool, queues: list[str] | None, concurrency: int) -> None:
+        """`queues`: None for every queue."""
+        options: WorkerOptions = {
+            "concurrency": concurrency,
+            "delete_jobs": _DELETE_FINISHED_JOBS,
+            "wait": wait,
+            "install_signal_handlers": False,
+            "listen_notify": self._settings.jobs_listen_notify,
+            "fetch_job_polling_interval": self._settings.jobs_polling_interval_seconds,
+            "abort_job_polling_interval": self._settings.jobs_polling_interval_seconds,
+            "additional_context": self._dependencies,
+        }
+        if queues is not None:
+            options["queues"] = queues
+        await self._app.run_worker_async(**options)

@@ -1,5 +1,10 @@
-from pydantic import field_validator
+from typing import Self
+
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The job queues, each with a worker of its own (app/jobs.py).
+JOB_QUEUE_COUNT = 3
 
 
 class DatabaseSettings(BaseSettings):
@@ -11,6 +16,21 @@ class DatabaseSettings(BaseSettings):
 
 
 class Settings(DatabaseSettings):
+    # Database connections this process may hold. The app's pool (pool size plus
+    # overflow), the job queue's pool, and one LISTEN connection per job queue (three)
+    # when `jobs_listen_notify` is on: together they must fit in
+    # `database_connection_limit`, which is the pool size of the Supabase pooler
+    # (Database settings → Connection pooling). Over it, the pooler refuses connections.
+    # The defaults add up to 13 of the pooler's 15: the rest is for the migrations and
+    # the CLI.
+    database_pool_size: int = 5
+    database_max_overflow: int = 2
+    # A request or job that waits this long for a connection of the app's pool fails,
+    # with an error that names the pool's size.
+    database_pool_timeout_seconds: float = 15.0
+    jobs_pool_size: int = 3
+    database_connection_limit: int = 15
+
     telegram_bot_token: str
     telegram_webhook_secret: str
     telegram_api_base: str = "https://api.telegram.org"
@@ -24,6 +44,14 @@ class Settings(DatabaseSettings):
     # Supabase transaction pooler), set this to false and the worker polls instead.
     jobs_listen_notify: bool = True
     jobs_polling_interval_seconds: float = 5.0
+    # How many jobs of each queue run at once (app/jobs.py): converting drafts,
+    # publishing them, and everything quick (button answers, notes, alerts, edits).
+    jobs_conversion_concurrency: int = 2
+    jobs_publishing_concurrency: int = 3
+    jobs_replies_concurrency: int = 2
+    # A job still marked as running whose worker has sent no heartbeat for this long was
+    # left by a killed process, and is queued again. Workers send one every 10 s.
+    jobs_stalled_after_seconds: float = 30.0
     # First backoff before retrying a transient failure; doubles on each retry.
     jobs_retry_base_delay_seconds: float = 2.0
 
@@ -126,6 +154,23 @@ class Settings(DatabaseSettings):
     def _empty_is_unset(cls, value: object) -> object:
         """`NAME=` in .env (as .env.example has them) means not set, not a bad number."""
         return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _connections_fit(self) -> Self:
+        listening = JOB_QUEUE_COUNT if self.jobs_listen_notify else 0
+        needed = (
+            self.database_pool_size + self.database_max_overflow + self.jobs_pool_size + listening
+        )
+        if needed > self.database_connection_limit:
+            raise ValueError(
+                f"The service may open {needed} database connections "
+                f"(DATABASE_POOL_SIZE {self.database_pool_size} + DATABASE_MAX_OVERFLOW "
+                f"{self.database_max_overflow} + JOBS_POOL_SIZE {self.jobs_pool_size} + "
+                f"{listening} for LISTEN), more than DATABASE_CONNECTION_LIMIT "
+                f"({self.database_connection_limit}). Lower them, or raise the pooler's "
+                "pool size and the limit with it."
+            )
+        return self
 
     @property
     def libpq_url(self) -> str:
