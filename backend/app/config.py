@@ -30,6 +30,12 @@ class Settings(DatabaseSettings):
     database_pool_timeout_seconds: float = 15.0
     jobs_pool_size: int = 3
     database_connection_limit: int = 15
+    # A pooled connection idle this long is checked before it is used again, and replaced
+    # if it no longer works; one used more recently is taken to work (app/db.py). 0
+    # checks before every use, a round trip to the database each time.
+    database_ping_after_idle_seconds: float = 30.0
+    # A pooled connection is replaced once it is this old.
+    database_pool_recycle_seconds: float = 30 * 60
 
     telegram_bot_token: str
     telegram_webhook_secret: str
@@ -94,6 +100,11 @@ class Settings(DatabaseSettings):
     master_channel_interval_seconds: float = 1.0
     master_channel_max_per_window: int = 20
     master_channel_window_seconds: float = 60.0
+
+    # Before a delivery the bot's rights in the destination channel are checked (one Bot
+    # API call, and a write to the database). A channel found fine this recently is not
+    # asked about again; a post it then refuses still marks it. 0 checks every time.
+    publishing_rights_check_reuse_seconds: float = 5 * 60
 
     # A delivery still being sent after this long was interrupted (its process died): no
     # send takes longer, as Bot API calls time out after 10 s. Until then, another

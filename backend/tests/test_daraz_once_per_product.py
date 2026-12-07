@@ -11,6 +11,7 @@ from tests.fake_daraz import ACCOUNT, FakeDaraz
 from tests.fake_telegram import FakeTelegram
 from tests.test_affiliate_conversion import (
     EARBUDS,
+    EARBUDS_CLEAN,
     FAN,
     WATCH,
     WATCH_CLEAN,
@@ -161,3 +162,27 @@ async def test_each_draft_logs_where_its_links_came_from_and_how_long_it_waited(
     assert (line["from_cache"], line["generated"], line["failed"]) == ("1", "2", "0")
     # Two calls, each 0.3 s after the one before; the first may have had less left to wait.
     assert 0.25 <= float(line["waited_seconds"]) <= 1.5
+
+
+@pytest.mark.settings(jobs_conversion_concurrency=2)
+async def test_a_draft_with_two_products_finds_the_one_another_draft_had_made_meanwhile(
+    log_in: LogIn,
+    send_update: Webhook,
+    run_workers: RunJobs,
+    fake_telegram: FakeTelegram,
+    fake_daraz: FakeDaraz,
+) -> None:
+    operator = await daraz_operator(log_in, fake_telegram, fake_daraz)
+    # One draft links the fan; beside it, one links the earbuds and then the fan. While
+    # Daraz makes the first of these links, both drafts have found all three unknown.
+    await send_update(link_post(operator, FAN, text="Fan: "))
+    text = f"{EARBUDS}\n{FAN}"
+    both = [entity("url", text, EARBUDS), entity("url", text, FAN)]
+    await send_update(forwarded_post(operator, text=text, entities=both))
+    fake_daraz.while_making_next_link(daraz_takes_its_time)
+
+    await run_workers()
+
+    # The fan's link is made once, whichever draft's turn came first.
+    assert sorted(call.product_url for call in fake_daraz.calls) == sorted([EARBUDS_CLEAN, FAN])
+    assert len(fake_telegram.review_summaries()) == 2

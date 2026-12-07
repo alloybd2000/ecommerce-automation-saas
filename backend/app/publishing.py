@@ -117,13 +117,17 @@ async def publish_job(
         context.additional_context["master_rate_limiter"],
         uuid.UUID(draft_id),
         send_timeout=timedelta(seconds=settings.publishing_send_timeout_seconds),
+        rights_check_reuse=timedelta(seconds=settings.publishing_rights_check_reuse_seconds),
     )
     with log_context(draft_id=draft_id):
-        if announce and context.job.attempts == 0:
+        # The press that starts publishing: nothing of the draft has been sent before.
+        first_run = announce and context.job.attempts == 0
+        if first_run:
             await publisher.show_progress()
         try:
             await publisher.post_auto_published()
-            await publisher.settle_interrupted()
+            if not first_run:
+                await publisher.settle_interrupted()
             while (claimed := await publisher.claim_next()) is not None:
                 if isinstance(claimed, _Wait):
                     if claimed.seconds > INLINE_WAIT_SECONDS:
@@ -187,6 +191,8 @@ class _Publisher:
     master_limiter: SendRateLimiter
     draft_id: uuid.UUID
     send_timeout: timedelta
+    # A channel whose rights check was fine this recently is not checked again.
+    rights_check_reuse: timedelta
 
     async def post_auto_published(self) -> None:
         """An auto-published draft is posted in the operator's master channel as its
@@ -318,15 +324,19 @@ class _Publisher:
             return _Claimed(delivery.id, channel, content)
 
     async def deliver(self, claimed: _Claimed, *, last_attempt: bool) -> None:
-        """Re-check the bot's rights, then send. An error before anything was sent
-        queues the delivery again and re-raises, so the job's retry runs it later."""
+        """Re-check the bot's rights (unless they were found fine a moment ago), then
+        send. An error before anything was sent queues the delivery again and re-raises,
+        so the job's retry runs it later."""
         if claimed.channel is None:
             await self._settle(claimed.delivery_id, DeliveryStatus.FAILED, CHANNEL_REMOVED)
             return
         chat_id = claimed.channel.chat_id
         try:
-            status = await channels.bot_status(self.telegram, chat_id)
-            await self._record_channel_status(claimed.channel.id, status)
+            if self._rights_checked_lately(claimed.channel):
+                status = ChannelStatus.OK
+            else:
+                status = await channels.bot_status(self.telegram, chat_id)
+                await self._record_channel_status(claimed.channel.id, status)
         except channels.TelegramUnavailable as unavailable:
             # Told to wait (429) is no failure: the job carries on after it, whatever
             # attempt this is.
@@ -367,6 +377,14 @@ class _Publisher:
             await self._settle(claimed.delivery_id, DeliveryStatus.UNKNOWN, repr(error))
             return
         await self._settle(claimed.delivery_id, DeliveryStatus.SENT, message_ids=message_ids)
+
+    def _rights_checked_lately(self, channel: Channel) -> bool:
+        """The channel was found fine recently enough not to ask Telegram again. If the
+        bot lost its rights since, the post is refused and the channel marked then."""
+        return (
+            channel.status == ChannelStatus.OK
+            and datetime.now(UTC) - channel.last_checked_at < self.rights_check_reuse
+        )
 
     async def _take_turn(self, claimed: _Claimed, chat_id: int) -> bool:
         """Take the channel's turn for the claimed post, waiting for it if another publish

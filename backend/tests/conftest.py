@@ -96,6 +96,9 @@ def settings(database_url: str, request: pytest.FixtureRequest) -> Settings:
         master_channel_interval_seconds=0,
         # A listener forwards without pausing between posts, unless a test is about it.
         listener_forward_gap_seconds=0,
+        # The bot's rights in a channel are checked before every delivery, unless a test
+        # is about reusing a check.
+        publishing_rights_check_reuse_seconds=0,
         # Every draft says "Converting…", however many wait, unless a test is about that.
         converting_message_max_waiting=0,
     )
