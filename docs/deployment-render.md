@@ -128,6 +128,41 @@ Render generates `TELEGRAM_WEBHOOK_SECRET` itself (step 3). Use a new
 5. Check it: `curl <backend>/health` should print `"status":"ok"` and `"database":"ok"`.
    The first request after a sleep can take 30–60 s.
 
+### Job queues and database connections
+
+Jobs run in three queues, each with its own worker, so one kind never waits behind
+another. The defaults fit the Supabase pooler's default pool size of 15 and need no
+variable on Render.
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `JOBS_CONVERSION_CONCURRENCY` | 2 | Drafts converted at once |
+| `JOBS_PUBLISHING_CONCURRENCY` | 3 | Drafts published at once. Each destination channel still gets at most 1 message a second and 20 a minute, whatever this is |
+| `JOBS_REPLIES_CONCURRENCY` | 2 | Button answers, notes, alerts and edits sent at once |
+| `DATABASE_POOL_SIZE` | 5 | Connections the app keeps open |
+| `DATABASE_MAX_OVERFLOW` | 2 | Extra connections it may open when those are busy |
+| `DATABASE_POOL_TIMEOUT_SECONDS` | 15 | A request or job that waits this long for a connection fails, with an error naming the pool's size |
+| `JOBS_POOL_SIZE` | 3 | Connections of the job queue itself |
+| `DATABASE_CONNECTION_LIMIT` | 15 | The pooler's pool size (Supabase → **Database settings** → **Connection pooling**) |
+
+The service may hold `DATABASE_POOL_SIZE` + `DATABASE_MAX_OVERFLOW` + `JOBS_POOL_SIZE`
+connections, plus 3 for LISTEN when `JOBS_LISTEN_NOTIFY` is true: 13 with the defaults,
+which leaves 2 of the pooler's 15 for the migrations and the CLI. If
+that sum is over `DATABASE_CONNECTION_LIMIT`, the service refuses to start and the log
+says which numbers to change. To run more jobs at once, raise the pooler's pool size in
+Supabase first, then `DATABASE_CONNECTION_LIMIT` and the pool sizes with it. Keep the
+three concurrencies together at or below `DATABASE_POOL_SIZE` + `DATABASE_MAX_OVERFLOW`:
+a job holds a connection while it works. During a deploy the old and the new process
+overlap for a moment and together may ask for more than the pooler has; whichever waits
+longer than `DATABASE_POOL_TIMEOUT_SECONDS` fails and is retried.
+
+A job whose process was killed mid-run is queued again once its worker has sent no
+heartbeat for `JOBS_STALLED_AFTER_SECONDS` (30).
+
+Jobs that succeeded are deleted from the queue's tables as they finish; failed ones are
+kept. Rows of jobs that succeeded before this change stay until removed by hand
+(`DELETE FROM procrastinate_jobs WHERE status = 'succeeded'`).
+
 ## 4. Deploy the portal (Render static site)
 
 `render.yaml` has no portal yet, so create it in the dashboard:

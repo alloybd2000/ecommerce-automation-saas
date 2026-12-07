@@ -258,8 +258,8 @@ class _Publisher:
     async def claim_next(self) -> "_Claimed | _Wait | None":
         """Mark the queued delivery that may go soonest under the rate limits as sending,
         committed before anything is sent. When every queued delivery must wait, say how
-        long; nothing is held meanwhile. (The job's sends run one at a time, so the turn
-        checked here is still free when `deliver` takes it.)"""
+        long; nothing is held meanwhile. (Publish jobs run side by side, so the turn seen
+        free here may be gone when `deliver` comes to take it: it then waits for its own.)"""
         async with self.sessionmaker() as db:
             rows = (
                 await db.execute(
@@ -322,9 +322,10 @@ class _Publisher:
         if status is not ChannelStatus.OK:
             await self._settle(claimed.delivery_id, DeliveryStatus.FAILED, CHANNEL_PROBLEM[status])
             return
+        # Taken only once the post really goes out; a failed check costs no turn.
+        if not await self._take_turn(claimed, chat_id):
+            return
         try:
-            # Counted only once the post really goes out; a failed check costs no turn.
-            self.limiter.take(chat_id, max(1, len(claimed.content.media)))
             message_ids = await drafts.send_post(self.telegram, chat_id, claimed.content)
         except TelegramError as error:
             if error.may_have_taken_effect:
@@ -346,6 +347,28 @@ class _Publisher:
             await self._settle(claimed.delivery_id, DeliveryStatus.UNKNOWN, repr(error))
             return
         await self._settle(claimed.delivery_id, DeliveryStatus.SENT, message_ids=message_ids)
+
+    async def _take_turn(self, claimed: _Claimed, chat_id: int) -> bool:
+        """Take the channel's turn for the claimed post, waiting for it if another publish
+        job took the one `claim_next` saw free. False when the wait is a long one: the
+        delivery is queued again (it was not attempted), for `claim_next` to say how long."""
+        items = max(1, len(claimed.content.media))
+        while (wait := self.limiter.reserve(chat_id, items)) > 0:
+            if wait > INLINE_WAIT_SECONDS:
+                await self._unclaim(claimed)
+                return False
+            await asyncio.sleep(wait)
+        return True
+
+    async def _unclaim(self, claimed: _Claimed) -> None:
+        """Undo `claim_next` for a delivery nothing was attempted for."""
+        async with self.sessionmaker() as db:
+            await db.execute(
+                update(Delivery)
+                .where(Delivery.id == claimed.delivery_id)
+                .values(status=DeliveryStatus.QUEUED, attempts=Delivery.attempts - 1)
+            )
+            await db.commit()
 
     async def finish(self) -> bool:
         """Once every delivery has finished: queue the result for the review summary and

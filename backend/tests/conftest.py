@@ -169,6 +169,17 @@ def run_jobs(app: FastAPI) -> RunJobs:
     return _run
 
 
+@pytest.fixture
+def run_workers(app: FastAPI) -> RunJobs:
+    """Run the jobs as production does: each queue with its own worker, several jobs at
+    once. `run_jobs` runs them one at a time, which keeps a test's calls in order."""
+
+    async def _run() -> None:
+        await app.state.jobs.run_workers_until_idle()
+
+    return _run
+
+
 Allowlist = Callable[[int], Awaitable[None]]
 
 

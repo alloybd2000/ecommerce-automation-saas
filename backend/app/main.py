@@ -83,6 +83,7 @@ def create_app(settings: Settings | None = None, *, mtproto: Mtproto | None = No
         app.state.telegram = telegram
         app.state.merchant_http = merchant_http
         try:
+            await jobs.requeue_stalled()
             await publishing.resume_interrupted(sessionmaker, jobs)
         except Exception:
             # The database may be unreachable at start; the service still starts.

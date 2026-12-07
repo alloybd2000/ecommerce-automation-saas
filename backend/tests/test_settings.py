@@ -20,3 +20,40 @@ def test_optional_numbers_left_empty_in_the_env_file_are_unset(
 
     assert settings.owner_telegram_id is None
     assert settings.telegram_api_id is None
+
+
+def _settings(**overrides: object) -> Settings:
+    return Settings.model_validate(
+        {
+            "database_url": "postgresql://app:app@localhost/app",
+            "telegram_bot_token": "1:token",
+            "telegram_webhook_secret": "secret",
+            **overrides,
+        }
+    )
+
+
+def test_more_database_connections_than_the_pooler_allows_are_refused_at_start() -> None:
+    # 14 + 0 + 2 + 3 (one LISTEN connection per job queue) = 19, over the pooler's 15.
+    with pytest.raises(ValueError, match="19 database connections.*DATABASE_CONNECTION_LIMIT"):
+        _settings(database_pool_size=14, database_max_overflow=0, jobs_pool_size=2)
+
+
+def test_the_same_connections_fit_once_the_pooler_allows_more() -> None:
+    settings = _settings(
+        database_pool_size=14,
+        database_max_overflow=0,
+        jobs_pool_size=2,
+        database_connection_limit=40,
+    )
+
+    assert settings.database_pool_size == 14
+
+
+def test_without_listen_notify_no_connections_are_counted_for_it() -> None:
+    # 10 + 3 + 2 = 15 fits exactly when the workers poll.
+    settings = _settings(
+        database_pool_size=10, database_max_overflow=3, jobs_pool_size=2, jobs_listen_notify=False
+    )
+
+    assert settings.database_max_overflow == 3

@@ -24,6 +24,7 @@ async def tick(
     if not expected or secret is None or not hmac.compare_digest(secret, expected):
         raise HTTPException(status_code=401, detail="Invalid tick secret")
     sessionmaker, jobs = request.app.state.sessionmaker, request.app.state.jobs
+    await jobs.requeue_stalled()
     await publishing.resume_interrupted(sessionmaker, jobs)
     await expiry.queue_due(
         sessionmaker,
