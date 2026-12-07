@@ -144,6 +144,9 @@ variable on Render.
 | `DATABASE_POOL_TIMEOUT_SECONDS` | 15 | A request or job that waits this long for a connection fails, with an error naming the pool's size |
 | `JOBS_POOL_SIZE` | 3 | Connections of the job queue itself |
 | `DATABASE_CONNECTION_LIMIT` | 15 | The pooler's pool size (Supabase → **Database settings** → **Connection pooling**) |
+| `DATABASE_PING_AFTER_IDLE_SECONDS` | 30 | A pooled connection idle this long is checked before it is used again, and replaced if it no longer works. 0 checks before every use, one more round trip to the database each time |
+| `DATABASE_POOL_RECYCLE_SECONDS` | 1800 | A pooled connection is replaced once it is this old |
+| `PUBLISHING_RIGHTS_CHECK_REUSE_SECONDS` | 300 | A destination channel where the bot's rights were found fine this recently is not asked about again before a delivery. 0 asks every time |
 
 The service may hold `DATABASE_POOL_SIZE` + `DATABASE_MAX_OVERFLOW` + `JOBS_POOL_SIZE`
 connections, plus 3 for LISTEN when `JOBS_LISTEN_NOTIFY` is true: 13 with the defaults,
