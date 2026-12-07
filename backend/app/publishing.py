@@ -31,7 +31,7 @@ from app.log import log_context
 from app.models import Channel, Delivery, Draft
 from app.telegram import tasks as telegram_tasks
 from app.telegram.client import TelegramClient, TelegramError
-from app.telegram.rate_limit import SendRateLimiter
+from app.telegram.rate_limit import INLINE_WAIT_SECONDS, MustWait, SendRateLimiter, take_turn
 from app.telegram.updates import ForwardedContent
 
 logger = logging.getLogger(__name__)
@@ -52,9 +52,6 @@ CHANNEL_PROBLEM = {
 }
 CHANNEL_REMOVED = "channel removed"
 MAYBE_POSTED = "may have been posted; check the channel"
-# A rate-limit wait up to this long is waited out in the job; a longer one (a channel at
-# its per-minute limit) frees the worker and the job carries on later.
-INLINE_WAIT_SECONDS = 3.0
 
 
 async def has_channels(db: AsyncSession, user_id: uuid.UUID) -> bool:
@@ -117,23 +114,32 @@ async def publish_job(
         context.additional_context["telegram"],
         jobs,
         context.additional_context["rate_limiter"],
+        context.additional_context["master_rate_limiter"],
         uuid.UUID(draft_id),
         send_timeout=timedelta(seconds=settings.publishing_send_timeout_seconds),
     )
     with log_context(draft_id=draft_id):
         if announce and context.job.attempts == 0:
             await publisher.show_progress()
-        await publisher.post_auto_published()
-        await publisher.settle_interrupted()
-        while (claimed := await publisher.claim_next()) is not None:
-            if isinstance(claimed, _Wait):
-                if claimed.seconds > INLINE_WAIT_SECONDS:
-                    # Free the worker for other jobs; carry on when the limits allow.
-                    await jobs.defer_publish(uuid.UUID(draft_id), in_seconds=claimed.seconds)
-                    return
-                await asyncio.sleep(claimed.seconds)
-                continue
-            await publisher.deliver(claimed, last_attempt=context.job.attempts >= MAX_RETRIES)
+        try:
+            await publisher.post_auto_published()
+            await publisher.settle_interrupted()
+            while (claimed := await publisher.claim_next()) is not None:
+                if isinstance(claimed, _Wait):
+                    if claimed.seconds > INLINE_WAIT_SECONDS:
+                        # Free the worker for other jobs; carry on when the limits allow.
+                        await jobs.defer_publish(uuid.UUID(draft_id), in_seconds=claimed.seconds)
+                        return
+                    await asyncio.sleep(claimed.seconds)
+                    continue
+                await publisher.deliver(claimed, last_attempt=context.job.attempts >= MAX_RETRIES)
+        except TelegramError as error:
+            if error.retry_after is None:
+                raise
+            # Telegram says to wait: no failure, so it costs none of the job's retries.
+            logger.info("rate limited by Telegram; carrying on in %s s", error.retry_after)
+            await jobs.defer_publish(uuid.UUID(draft_id), in_seconds=error.retry_after)
+            return
         if not await publisher.finish():
             # Another process may still be sending; look again once it must have finished.
             await jobs.defer_publish(
@@ -177,6 +183,8 @@ class _Publisher:
     telegram: TelegramClient
     jobs: Jobs
     limiter: SendRateLimiter
+    # The limits of master channels, where an auto-published draft is shown.
+    master_limiter: SendRateLimiter
     draft_id: uuid.UUID
     send_timeout: timedelta
 
@@ -184,8 +192,9 @@ class _Publisher:
         """An auto-published draft is posted in the operator's master channel as its
         publishing starts, with "Publishing…" under it where the result line will go
         (ADR-0006). Each message is recorded once sent, so running again doesn't repeat
-        it. Best effort: a master channel that refuses the post never holds up
-        publishing, and the result is then sent with the post (`_report_auto_published`).
+        it. Best effort: a master channel that refuses the post, or is at its limit,
+        never holds up publishing, and the result is then sent with the post
+        (`_report_auto_published`).
         Nothing for a draft recorded without a master channel."""
         async with self.sessionmaker() as db:
             draft = await db.get(Draft, self.draft_id, with_for_update=True)
@@ -201,6 +210,7 @@ class _Publisher:
             assert chat_id is not None
             try:
                 if not draft.preview_message_ids:
+                    await take_turn(self.master_limiter, chat_id, max(1, len(content.media)))
                     draft.preview_message_ids = await drafts.send_post(
                         self.telegram, chat_id, content
                     )
@@ -209,11 +219,17 @@ class _Publisher:
                 total = await db.scalar(
                     select(func.count()).where(Delivery.draft_id == self.draft_id)
                 )
+                await take_turn(self.master_limiter, chat_id)
                 sent = await self.telegram.send_message(
                     chat_id, _progress(total or 0), link_preview=False
                 )
                 draft.summary_message_id = int(sent["message_id"])
                 await db.commit()
+            except MustWait:
+                # The master channel is at its limit. Publishing goes on, and what is
+                # still missing there is sent with the result (`_report_auto_published`).
+                logger.info("master channel at its limit: auto-published post shown later")
+                await db.rollback()
             except TelegramError as error:
                 if error.is_transient:
                     raise
@@ -312,8 +328,11 @@ class _Publisher:
             status = await channels.bot_status(self.telegram, chat_id)
             await self._record_channel_status(claimed.channel.id, status)
         except channels.TelegramUnavailable as unavailable:
-            await self._not_sent(claimed, unavailable.error.description, last_attempt)
-            if last_attempt:
+            # Told to wait (429) is no failure: the job carries on after it, whatever
+            # attempt this is.
+            give_up = last_attempt and unavailable.error.retry_after is None
+            await self._not_sent(claimed, unavailable.error.description, give_up)
+            if give_up:
                 return
             raise unavailable.error from None
         except Exception as error:
@@ -338,8 +357,9 @@ class _Publisher:
                     claimed.delivery_id, DeliveryStatus.FAILED, CHANNEL_PROBLEM[problem]
                 )
                 return
-            await self._not_sent(claimed, error.description, last_attempt, error.is_transient)
-            if error.is_transient and not last_attempt:
+            give_up = last_attempt and error.retry_after is None
+            await self._not_sent(claimed, error.description, give_up, error.is_transient)
+            if error.is_transient and not give_up:
                 raise
             return
         except Exception as error:
@@ -352,12 +372,11 @@ class _Publisher:
         """Take the channel's turn for the claimed post, waiting for it if another publish
         job took the one `claim_next` saw free. False when the wait is a long one: the
         delivery is queued again (it was not attempted), for `claim_next` to say how long."""
-        items = max(1, len(claimed.content.media))
-        while (wait := self.limiter.reserve(chat_id, items)) > 0:
-            if wait > INLINE_WAIT_SECONDS:
-                await self._unclaim(claimed)
-                return False
-            await asyncio.sleep(wait)
+        try:
+            await take_turn(self.limiter, chat_id, max(1, len(claimed.content.media)))
+        except MustWait:
+            await self._unclaim(claimed)
+            return False
         return True
 
     async def _unclaim(self, claimed: _Claimed) -> None:
@@ -506,12 +525,17 @@ async def auto_result_job(
     on in a job of its own, so a retry doesn't send the preview again."""
     telegram: TelegramClient = context.additional_context["telegram"]
     jobs: Jobs = context.additional_context["jobs"]
+    # A long wait for the chat's turn is retried by the job's retry policy (MustWait).
+    limiter: SendRateLimiter = context.additional_context["master_rate_limiter"]
     with log_context(draft_id=draft_id):
         if content is not None:
+            post = ForwardedContent.from_json(content)
+            await take_turn(limiter, chat_id, max(1, len(post.media)))
             with telegram_tasks.permanent_errors_ignored("auto-publish preview not sent"):
-                await drafts.send_post(telegram, chat_id, ForwardedContent.from_json(content))
+                await drafts.send_post(telegram, chat_id, post)
             await jobs.defer_auto_result(uuid.UUID(draft_id), chat_id, text, step="result")
             return
+        await take_turn(limiter, chat_id)
         with telegram_tasks.permanent_errors_ignored("auto-publish result not sent"):
             await telegram.send_message(chat_id, text, link_preview=False)
 

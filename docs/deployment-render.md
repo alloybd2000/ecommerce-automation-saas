@@ -156,6 +156,26 @@ a job holds a connection while it works. During a deploy the old and the new pro
 overlap for a moment and together may ask for more than the pooler has; whichever waits
 longer than `DATABASE_POOL_TIMEOUT_SECONDS` fails and is retried.
 
+### The master channel in a burst
+
+What the bot sends to an operator's master channel keeps to limits of its own, like a
+delivery to a destination channel. They need no variable on Render.
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `MASTER_CHANNEL_INTERVAL_SECONDS` | 1 | Seconds between two messages to one master channel |
+| `MASTER_CHANNEL_MAX_PER_WINDOW` | 20 | Messages to one master channel per window (an album counts once per item) |
+| `MASTER_CHANNEL_WINDOW_SECONDS` | 60 | The window |
+| `CONVERTING_MESSAGE_MAX_WAITING` | 5 | While more of an operator's drafts than this are converting, a new one gets no "Converting…" message. 0: every draft gets one |
+| `CONVERTING_STUCK_AFTER_SECONDS` | 600 | `/tick` queues conversion again for a draft left converting this long |
+
+A draft shown for review is three messages ("Converting…", the post, the review
+summary), or two in a burst, so one master channel shows about 7 to 10 drafts a minute; an auto-published draft
+is two (the post and its result line). A draft that has to wait for its turn frees its
+worker and comes back. Telegram states 20 a minute for groups; for a channel the figure
+is a cautious guess. Raise `MASTER_CHANNEL_MAX_PER_WINDOW` to try more: if Telegram
+answers 429, the bot waits as long as it says, and that costs none of a job's retries.
+
 A job whose process was killed mid-run is queued again once its worker has sent no
 heartbeat for `JOBS_STALLED_AFTER_SECONDS` (30).
 

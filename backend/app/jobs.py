@@ -15,12 +15,20 @@ from procrastinate.retry import BaseRetryStrategy, RetryDecision
 
 from app.config import JOB_QUEUE_COUNT, Settings
 from app.telegram.client import TelegramError
+from app.telegram.rate_limit import MustWait
 
 logger = logging.getLogger(__name__)
 
 tasks = procrastinate.Blueprint()
 
 MAX_RETRIES = 3
+# Being told to wait is not a failure, whether by Telegram (a 429) or by our own limits
+# (MustWait): it is waited out this often before the job gives up, whatever else went
+# wrong meanwhile.
+MAX_RATE_LIMIT_RETRIES = 20
+# A draft waiting for its master channel's turn comes back after the wait, a little later
+# each time, so a long queue of them doesn't keep the workers busy asking. At most this.
+MAX_TURN_WAIT_SECONDS = 10 * 60.0
 
 # Each queue has a worker of its own, so a job never waits behind another queue's jobs:
 # a button is answered while posts convert, and publishing starts while they convert.
@@ -48,8 +56,9 @@ def _draft_lock(draft_id: uuid.UUID) -> dict[str, Any]:
 
 class TransientErrorRetry(BaseRetryStrategy):
     """Retry only what may succeed next time: network errors and Telegram 5xx with
-    exponential backoff, and 429 after Telegram's `retry_after`. Permanent errors (and
-    bugs) fail the job immediately, unless `any_error`, for jobs safe to re-run."""
+    exponential backoff, and 429 after Telegram's `retry_after`, which doesn't count as
+    one of the job's retries. Permanent errors (and bugs) fail the job immediately,
+    unless `any_error`, for jobs safe to re-run."""
 
     def __init__(self, *, base_delay_seconds: float, any_error: bool = False) -> None:
         self._base_delay_seconds = base_delay_seconds
@@ -57,16 +66,22 @@ class TransientErrorRetry(BaseRetryStrategy):
         self._any_error = any_error
 
     def get_retry_decision(self, *, exception: BaseException, job: Job) -> RetryDecision | None:
+        if isinstance(exception, MustWait):
+            if job.attempts >= MAX_RATE_LIMIT_RETRIES:
+                return None
+            return RetryDecision(retry_at=datetime.now(UTC) + timedelta(seconds=exception.seconds))
         if isinstance(exception, TelegramError):
             if not exception.is_transient:
                 return None
         elif not (self._any_error and isinstance(exception, Exception)):
             return None
-        if job.attempts >= MAX_RETRIES:
-            return None
         retry_after = exception.retry_after if isinstance(exception, TelegramError) else None
         if retry_after is not None:
+            if job.attempts >= MAX_RATE_LIMIT_RETRIES:
+                return None
             delay = retry_after
+        elif job.attempts >= MAX_RETRIES:
+            return None
         else:
             delay = self._base_delay_seconds * 2**job.attempts
         return RetryDecision(retry_at=datetime.now(UTC) + timedelta(seconds=delay))
@@ -201,6 +216,21 @@ class Jobs:
             await self._app.configure_task(
                 "send_preview", queueing_lock=f"send_preview:{draft_id}", **_draft_lock(draft_id)
             ).defer_async(draft_id=str(draft_id))
+
+    async def defer_send_preview_after_wait(
+        self, draft_id: uuid.UUID, wait_seconds: float, *, turn_waits: int
+    ) -> None:
+        """Convert and show the draft once its master channel has room: after
+        `wait_seconds`, stretched by the times it has waited for that already
+        (`turn_waits`)."""
+        delay = min(wait_seconds * (1 + turn_waits), MAX_TURN_WAIT_SECONDS)
+        with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
+            await self._app.configure_task(
+                "send_preview",
+                queueing_lock=f"send_preview:{draft_id}",
+                schedule_in={"seconds": delay},
+                **_draft_lock(draft_id),
+            ).defer_async(draft_id=str(draft_id), turn_waits=turn_waits + 1)
 
     async def defer_flush_album(self, draft_id: uuid.UUID, *, in_seconds: float) -> None:
         # One waiting flush per album: later parts find it queued already.

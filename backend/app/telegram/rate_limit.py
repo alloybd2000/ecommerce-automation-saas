@@ -1,12 +1,13 @@
-"""Keeping publishing within Telegram's limits: per channel, at most one message per
-interval and so many per window (an album counts once per item), and an overall rate for
-the shared bot.
+"""Keeping what the bot sends within Telegram's limits: per channel (a destination
+channel, or an operator's master channel), at most one message per interval and so many
+per window (an album counts once per item), and an overall rate for the shared bot.
 
 The limits are kept in memory, per process: there is one web service (ADR-0002). During
 a deploy the old and new process overlap briefly and each keeps its own count, which can
 overshoot for a moment; Telegram then answers 429, which is waited out and retried.
 """
 
+import asyncio
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable
@@ -14,6 +15,18 @@ from dataclasses import dataclass, field
 from typing import Self
 
 from app.config import Settings
+
+# A wait for a turn up to this long is waited out in the job; a longer one (a channel
+# at its per-minute limit) frees the worker and the job carries on later.
+INLINE_WAIT_SECONDS = 3.0
+
+
+class MustWait(Exception):
+    """A chat's turn is so many seconds away: too long to wait for in a job."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__(f"the chat's turn is {seconds:.1f} s away")
+        self.seconds = seconds
 
 
 @dataclass(frozen=True)
@@ -25,10 +38,21 @@ class Limits:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> Self:
+        """The limits of destination channels."""
         return cls(
             channel_interval_seconds=settings.publishing_channel_interval_seconds,
             channel_max_per_window=settings.publishing_channel_max_per_window,
             channel_window_seconds=settings.publishing_channel_window_seconds,
+            bot_max_per_second=settings.publishing_bot_max_per_second,
+        )
+
+    @classmethod
+    def of_master_channels(cls, settings: Settings) -> Self:
+        """The limits of operators' master channels, under the same overall rate."""
+        return cls(
+            channel_interval_seconds=settings.master_channel_interval_seconds,
+            channel_max_per_window=settings.master_channel_max_per_window,
+            channel_window_seconds=settings.master_channel_window_seconds,
             bot_max_per_second=settings.publishing_bot_max_per_second,
         )
 
@@ -48,6 +72,11 @@ class SendRateLimiter:
         default_factory=lambda: defaultdict(deque)
     )
     _bot_sent: deque[float] = field(default_factory=deque)
+
+    def sharing_the_bot_rate(self, limits: Limits) -> "SendRateLimiter":
+        """A limiter for another kind of channel, with per-channel limits of its own,
+        whose messages count toward the same overall rate of the bot as this one's."""
+        return SendRateLimiter(limits, self.clock, _bot_sent=self._bot_sent)
 
     def delay(self, chat_id: int, items: int = 1) -> float:
         """Seconds until `chat_id` may receive a post of `items` messages (0: now)."""
@@ -77,6 +106,15 @@ class SendRateLimiter:
         self._bot_sent.extend([now] * items)
         self._next_allowed[chat_id] = now + items * self.limits.channel_interval_seconds
         return 0.0
+
+
+async def take_turn(limiter: SendRateLimiter, chat_id: int, items: int = 1) -> None:
+    """Take the chat's turn for a post of `items` messages, waiting for it when it is
+    near. Raises MustWait when it is far: the job then lets go and comes back later."""
+    while (wait := limiter.reserve(chat_id, items)) > 0:
+        if wait > INLINE_WAIT_SECONDS:
+            raise MustWait(wait)
+        await asyncio.sleep(wait)
 
 
 def _window_wait(sent: deque[float], now: float, window: float, limit: int, items: int) -> float:

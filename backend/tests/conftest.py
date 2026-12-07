@@ -88,6 +88,10 @@ def settings(database_url: str, request: pytest.FixtureRequest) -> Settings:
         # Call Daraz without the human-like pauses, unless a test is about them.
         merchant_call_gap_min_seconds=0,
         merchant_call_gap_max_seconds=0,
+        # No pause between two messages to a master channel, unless a test is about it.
+        master_channel_interval_seconds=0,
+        # Every draft says "Converting…", however many wait, unless a test is about that.
+        converting_message_max_waiting=0,
     )
     return defaults.model_copy(update=marker.kwargs if marker else {})
 
