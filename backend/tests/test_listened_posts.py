@@ -303,7 +303,7 @@ async def test_a_short_flood_wait_is_waited_out(log_in: LogIn, fake_mtproto: Fak
 
 
 @pytest.mark.settings(listener_flood_wait_max_seconds=60)
-async def test_a_long_flood_wait_gives_the_post_up(
+async def test_during_a_long_flood_wait_the_post_is_not_forwarded(
     log_in: LogIn, fake_mtproto: FakeMtproto
 ) -> None:
     await listening(log_in, fake_mtproto)

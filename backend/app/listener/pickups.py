@@ -1,7 +1,8 @@
 """Pickups: posts the listener heard in a listened channel and forwarded to the bot.
 
-The listener side (`handle_post`) decides whether a post goes to the bot, records a pickup
-and forwards it. The webhook side (`listener_owner`, `match_forward`) recognises the
+The listener side (`handle_post`) decides whether a post goes to the bot and records a
+pickup, which puts it in the account's line of forwards (`ForwardLine`). The webhook
+side (`listener_owner`, `match_forward`) recognises the
 forward when the bot receives it: it routes a listener account's forwards to its operator,
 and tells a listened forward (and its channel) from one the operator made by hand, even
 when the listener is the operator's own account.
@@ -14,6 +15,7 @@ the pickup's row lock orders them.
 
 import asyncio
 import logging
+import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -25,12 +27,19 @@ from sqlalchemy import ColumnElement, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app import connections
+from app import connections, identity, publishing_settings
 from app.identity import resolve_operator, telegram_user_id_of
 from app.jobs import Jobs, tasks
 from app.links.merchants import MerchantAdapter
 from app.listener import connection
-from app.listener.mtproto import ChannelPost, ChatKind, Client, LoginRefused, Refusal
+from app.listener.mtproto import (
+    ChannelPost,
+    ChatKind,
+    Client,
+    LoginRefused,
+    Refusal,
+    TelegramUnreachable,
+)
 from app.log import log_context
 from app.models import (
     Channel,
@@ -39,6 +48,8 @@ from app.models import (
     ListenerPickup,
     MasterChannel,
 )
+from app.telegram import tasks as telegram_tasks
+from app.telegram.client import TelegramClient
 
 if TYPE_CHECKING:
     from app.listener.runtime import Listener
@@ -88,11 +99,14 @@ async def handle_post(
     user_id: uuid.UUID,
     post: ChannelPost,
     forwarding: ForwardingSettings,
+    line: "ForwardLine",
 ) -> None:
-    """A post heard in one of the operator's chats: forward it to the bot if it is in a
-    listened channel, not the bot's own, and has a link of an enabled merchant. Then the
-    channel's last seen message is this one (catch-up starts after it), unless Telegram
-    ended the session first (LoginRefused): catch-up after reconnecting finds it."""
+    """A post heard in one of the operator's chats: put it in the account's line of
+    forwards to the bot if it is in a listened channel, not the bot's own, and has a link
+    of an enabled merchant, and work the line. Then the channel's last seen message is
+    this one (catch-up starts after it), unless Telegram ended the session first
+    (LoginRefused): catch-up after reconnecting finds it. A post still in line then is
+    not lost: its pickup keeps it there."""
     with log_context(operator_id=user_id, chat_id=post.chat_id, message_id=post.message_ids[0]):
         async with sessionmaker() as db:
             channel = (
@@ -112,12 +126,12 @@ async def handle_post(
                 .where(ListenerConnection.user_id == user_id)
                 .values(last_post_at=datetime.now(UTC))
             )
-            pickup_id = await _pick_up(
+            in_line = await _pick_up(
                 db, user_id, channel.id, ChatKind(channel.kind), post, forwarding
             )
             await db.commit()
-        if pickup_id is not None:
-            await _forward_picked_up(sessionmaker, jobs, client, pickup_id, post, forwarding)
+        if in_line:
+            await line.work(sessionmaker, jobs, client, user_id, forwarding)
         await mark_seen(sessionmaker, user_id, post.chat_id, max(post.message_ids))
 
 
@@ -142,36 +156,181 @@ async def mark_seen(
         await db.commit()
 
 
-async def _forward_picked_up(
-    sessionmaker: async_sessionmaker[AsyncSession],
-    jobs: Jobs,
-    client: Client,
-    pickup_id: uuid.UUID,
-    post: ChannelPost,
-    forwarding: ForwardingSettings,
-) -> None:
-    try:
-        forwarded = await _forward(sessionmaker, client, pickup_id, post, forwarding)
-    except Exception:
-        # Whatever stopped it (the session ended, Telegram unreachable): the post is not
-        # at the bot, so catch-up or hearing it again may pick it up.
-        await _drop(sessionmaker, pickup_id)
-        raise
-    if forwarded is None:
-        await _drop(sessionmaker, pickup_id)
-        return
-    async with sessionmaker() as db:
-        matched = await db.scalar(
-            update(ListenerPickup)
-            .where(ListenerPickup.id == pickup_id)
-            .values(forwarded_message_ids=forwarded)
-            .returning(ListenerPickup.matched)
+def _waiting(user_id: uuid.UUID) -> ColumnElement[bool]:
+    """The operator's pickups still in line: not forwarded, and none of their messages
+    seen by the bot (one skipped or given up counts as all seen)."""
+    return (
+        (ListenerPickup.user_id == user_id)
+        & (func.jsonb_array_length(ListenerPickup.forwarded_message_ids) == 0)
+        & (ListenerPickup.matched == 0)
+    )
+
+
+class ForwardLine:
+    """Each listener account's forwards to the bot, made one at a time, oldest pickup
+    first, with a gap between them: a campaign has hundreds of posts arrive together, and
+    an account that forwards them all at once is told to wait (FloodWait) or worse.
+
+    The line is the operator's pickups not yet forwarded, so it survives a restart.
+    Whoever puts a post in line works the line (`work`), as does the listener's regular
+    check: the first works it, the others wait and find their post done. When Telegram
+    asks the account to wait, the whole line waits: a short wait is waited out, a long
+    one frees whoever is working it, and the line is worked again once it has passed.
+
+    A post that has waited longer than the operator's catch-up window is given up, like
+    a post missed for that long, and the operator is told how many."""
+
+    def __init__(self, *, gap_seconds: float) -> None:
+        self._gap_seconds = gap_seconds
+        self._locks: dict[uuid.UUID, asyncio.Lock] = {}
+        # When (monotonic) each account last forwarded, and until when it must wait.
+        self._last_forward: dict[uuid.UUID, float] = {}
+        self._paused_until: dict[uuid.UUID, float] = {}
+
+    async def work(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        jobs: Jobs,
+        client: Client,
+        user_id: uuid.UUID,
+        forwarding: ForwardingSettings,
+    ) -> None:
+        """Forward what is in the operator's line, until it is empty or Telegram asks
+        for a long wait. Raises LoginRefused (SESSION_ENDED) when the session no longer
+        works and TelegramUnreachable when Telegram can't be reached: the post stays in
+        line for the next time. An unexpected error is raised too, after its post left
+        the line, so that it can't hold up the others for good."""
+        async with self._locks.setdefault(user_id, asyncio.Lock()):
+            given_up = 0
+            window_minutes = 0
+            try:
+                while time.monotonic() >= self._paused_until.get(user_id, 0.0):
+                    async with sessionmaker() as db:
+                        pickup = await db.scalar(
+                            select(ListenerPickup)
+                            .where(_waiting(user_id))
+                            # Oldest first; posts of one channel heard in the same
+                            # second, in the channel's order.
+                            .order_by(
+                                func.date_trunc("second", ListenerPickup.picked_up_at),
+                                ListenerPickup.chat_id,
+                                ListenerPickup.message_id,
+                            )
+                            .limit(1)
+                        )
+                        if pickup is None:
+                            return
+                        window_minutes = (
+                            await publishing_settings.view(db, user_id)
+                        ).catch_up_minutes
+                        too_old = datetime.now(UTC) - timedelta(minutes=window_minutes)
+                        if pickup.picked_up_at < too_old:
+                            # Counted as all seen: it leaves the line for good.
+                            pickup.matched = len(pickup.message_ids)
+                            await db.commit()
+                            given_up += 1
+                            with log_context(chat_id=pickup.chat_id, message_id=pickup.message_id):
+                                logger.error("listened post given up: it waited too long")
+                            continue
+                    since_last = time.monotonic() - self._last_forward.get(user_id, -1e9)
+                    if since_last < self._gap_seconds:
+                        await asyncio.sleep(self._gap_seconds - since_last)
+                    with log_context(chat_id=pickup.chat_id, message_id=pickup.message_id):
+                        await self._forward(sessionmaker, jobs, client, pickup, forwarding)
+            finally:
+                if given_up:
+                    await jobs.defer_forwards_given_up_note(
+                        user_id, skipped=given_up, window_minutes=window_minutes
+                    )
+
+    async def waiting(
+        self, sessionmaker: async_sessionmaker[AsyncSession], user_id: uuid.UUID
+    ) -> tuple[int, float]:
+        """How many of the operator's posts are in line, and for how many seconds the
+        oldest has been."""
+        async with sessionmaker() as db:
+            count, oldest = (
+                await db.execute(
+                    select(func.count(), func.min(ListenerPickup.picked_up_at)).where(
+                        _waiting(user_id)
+                    )
+                )
+            ).one()
+        if not count:
+            return 0, 0.0
+        return count, (datetime.now(UTC) - oldest).total_seconds()
+
+    async def _forward(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        jobs: Jobs,
+        client: Client,
+        pickup: ListenerPickup,
+        forwarding: ForwardingSettings,
+    ) -> None:
+        """Forward one post of the line. It stays in line when Telegram asks the account
+        to wait long, and leaves it when it can't be forwarded at all."""
+        user_id = pickup.user_id
+        wait_seconds = 0.0
+        for _ in range(_FORWARD_ATTEMPTS):
+            async with sessionmaker() as db:
+                # Recorded per attempt, so the forward is matched however long it waited.
+                await db.execute(
+                    update(ListenerPickup)
+                    .where(ListenerPickup.id == pickup.id)
+                    .values(attempted_at=datetime.now(UTC))
+                )
+                await db.commit()
+            try:
+                forwarded = await client.forward(
+                    pickup.chat_id, pickup.message_ids, forwarding.forward_to
+                )
+            except LoginRefused as refused:
+                if refused.refusal is Refusal.SESSION_ENDED:
+                    # Still in line: forwarded after the operator reconnects.
+                    raise
+                if refused.refusal is not Refusal.FLOOD_WAIT:
+                    logger.warning("listened post not forwarded: %s", refused.reason)
+                    await _drop(sessionmaker, pickup.id)
+                    return
+                wait_seconds = refused.wait_seconds
+                if wait_seconds > forwarding.flood_wait_max_seconds:
+                    break
+                # The lock is held: no other forward of the account goes meanwhile.
+                await asyncio.sleep(wait_seconds)
+            except TelegramUnreachable:
+                # Still in line: forwarded once Telegram answers again.
+                raise
+            except Exception:
+                # A bug, most likely: out of the line, or it would be tried for ever and
+                # hold up the rest. Catch-up or hearing it again may pick it up.
+                await _drop(sessionmaker, pickup.id)
+                raise
+            else:
+                self._last_forward[user_id] = time.monotonic()
+                if not forwarded:
+                    # Telegram took the request and forwarded nothing (the post is gone).
+                    logger.warning("listened post not forwarded: nothing came of it")
+                    await _drop(sessionmaker, pickup.id)
+                    return
+                async with sessionmaker() as db:
+                    matched = await db.scalar(
+                        update(ListenerPickup)
+                        .where(ListenerPickup.id == pickup.id)
+                        .values(forwarded_message_ids=forwarded)
+                        .returning(ListenerPickup.matched)
+                    )
+                    await db.commit()
+                logger.info("listened post forwarded to the bot")
+                if matched:
+                    # The bot had it already (the webhook can beat `forward` returning).
+                    await jobs.defer_delete_listener_forward(pickup.id)
+                return
+        # At least a moment, so a wait of no seconds isn't asked for again at once.
+        self._paused_until[user_id] = time.monotonic() + max(wait_seconds, 1.0)
+        logger.warning(
+            "Telegram asks the listener account to wait %d s: its forwards wait", wait_seconds
         )
-        await db.commit()
-    logger.info("listened post forwarded to the bot")
-    if matched:
-        # The bot had it already (the webhook can beat `forward` returning).
-        await jobs.defer_delete_listener_forward(pickup_id)
 
 
 async def _drop(sessionmaker: async_sessionmaker[AsyncSession], pickup_id: uuid.UUID) -> None:
@@ -188,16 +347,17 @@ async def _pick_up(
     kind: ChatKind,
     post: ChannelPost,
     forwarding: ForwardingSettings,
-) -> uuid.UUID | None:
-    """Record the pickup of a post that should go to the bot; None if it shouldn't, or was
-    picked up already (heard twice)."""
+) -> bool:
+    """Record the pickup of a post that should go to the bot, which puts it in the line of
+    forwards. False if it shouldn't go, or has gone already (heard twice); True again for
+    one heard twice that is still in line."""
     # Never the operator's own destination channels: auto-publish would loop.
     is_destination = await db.scalar(
         select(Channel.id).where(Channel.user_id == user_id, Channel.chat_id == post.chat_id)
     )
     if is_destination is not None:
         logger.warning("listened channel is a destination channel; post skipped")
-        return None
+        return False
     # Nor their master channel: its posts are the bot's own drafts.
     is_master = await db.scalar(
         select(MasterChannel.id).where(
@@ -206,13 +366,13 @@ async def _pick_up(
     )
     if is_master is not None:
         logger.warning("listened channel is the master channel; post skipped")
-        return None
+        return False
     if not worth_forwarding(post, forwarding):
         logger.debug("post without a merchant link, or the bot's own, skipped")
-        return None
+        return False
     if await may_use_bot(db, user_id) is None:
         logger.info("operator may no longer use the bot; post skipped")
-        return None
+        return False
     pickup_id: uuid.UUID | None = await db.scalar(
         insert(ListenerPickup)
         .values(
@@ -234,8 +394,15 @@ async def _pick_up(
         .returning(ListenerPickup.id)
     )
     if pickup_id is None:
+        still_waiting = await db.scalar(
+            select(ListenerPickup.id).where(
+                _waiting(user_id),
+                ListenerPickup.chat_id == post.chat_id,
+                ListenerPickup.message_id == post.message_ids[0],
+            )
+        )
         logger.info("post already picked up")
-        return None
+        return still_waiting is not None
     # Its pickup stays, so a post heard again (live and in catch-up) is counted once.
     merchants = _merchants_of(post, forwarding.adapters)
     if await connections.skip_if_expired(db, user_id, merchants):
@@ -248,8 +415,8 @@ async def _pick_up(
             .values(matched=len(post.message_ids))
         )
         logger.info("post skipped: its merchants' connections are expired")
-        return None
-    return pickup_id
+        return False
+    return True
 
 
 def _origin(post: ChannelPost, kind: ChatKind) -> dict[str, Any]:
@@ -270,42 +437,6 @@ def _origin(post: ChannelPost, kind: ChatKind) -> dict[str, Any]:
             "origin_date": post.date,
         }
     return {"origin_chat_id": None, "origin_message_ids": None, "origin_date": post.date}
-
-
-async def _forward(
-    sessionmaker: async_sessionmaker[AsyncSession],
-    client: Client,
-    pickup_id: uuid.UUID,
-    post: ChannelPost,
-    forwarding: ForwardingSettings,
-) -> list[int] | None:
-    """Forward the post to the bot, waiting out short FloodWaits. None if it can't be;
-    raises LoginRefused (SESSION_ENDED) when the session no longer works. Each attempt is
-    recorded, so the forward is matched however long the waits were."""
-    for _ in range(_FORWARD_ATTEMPTS):
-        async with sessionmaker() as db:
-            await db.execute(
-                update(ListenerPickup)
-                .where(ListenerPickup.id == pickup_id)
-                .values(attempted_at=datetime.now(UTC))
-            )
-            await db.commit()
-        try:
-            return await client.forward(post.chat_id, post.message_ids, forwarding.forward_to)
-        except LoginRefused as refused:
-            if refused.refusal is Refusal.SESSION_ENDED:
-                raise
-            if refused.refusal is not Refusal.FLOOD_WAIT:
-                logger.warning("listened post not forwarded: %s", refused.reason)
-                return None
-            if refused.wait_seconds > forwarding.flood_wait_max_seconds:
-                logger.error(
-                    "listened post given up: Telegram asks to wait %d s", refused.wait_seconds
-                )
-                return None
-            await asyncio.sleep(refused.wait_seconds)
-    logger.error("listened post given up: Telegram kept asking to wait")
-    return None
 
 
 async def listener_owner(db: AsyncSession, sender_id: int) -> tuple[uuid.UUID, int] | None:
@@ -412,3 +543,33 @@ async def delete_listener_forward_job(context: procrastinate.JobContext, pickup_
             logger.warning("listener forward not deleted", exc_info=True)
             return
         logger.info("listener forward deleted")
+
+
+def given_up_note_text(*, skipped: int, window_minutes: int) -> str:
+    posts = "post" if skipped == 1 else "posts"
+    return (
+        f"Telegram slowed your listener account down; skipped {skipped} {posts} that waited "
+        f"more than {window_minutes} min."
+    )
+
+
+@tasks.task(name="forwards_given_up_note", pass_context=True)
+async def forwards_given_up_note_job(
+    context: procrastinate.JobContext, user_id: str, skipped: int, window_minutes: int
+) -> None:
+    """Tell the operator, in the operator chat, how many listened posts were given up
+    after waiting too long to be forwarded."""
+    dependencies = context.additional_context
+    sessionmaker: async_sessionmaker[AsyncSession] = dependencies["sessionmaker"]
+    telegram: TelegramClient = dependencies["telegram"]
+    async with sessionmaker() as db:
+        chat_id = await identity.telegram_user_id_of(db, uuid.UUID(user_id))
+    if chat_id is None:
+        return
+    with (
+        log_context(operator_id=user_id),
+        telegram_tasks.permanent_errors_ignored("given-up note not sent"),
+    ):
+        await telegram.send_message(
+            chat_id, given_up_note_text(skipped=skipped, window_minutes=window_minutes)
+        )

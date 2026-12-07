@@ -31,6 +31,7 @@ async def catch_up(
     client: Client,
     user_id: uuid.UUID,
     forwarding: pickups.ForwardingSettings,
+    line: pickups.ForwardLine,
     *,
     window: timedelta,
 ) -> None:
@@ -73,7 +74,9 @@ async def catch_up(
                     await pickups.mark_seen(sessionmaker, user_id, chat_id, max(post.message_ids))
                     continue
                 try:
-                    await pickups.handle_post(sessionmaker, jobs, client, user_id, post, forwarding)
+                    await pickups.handle_post(
+                        sessionmaker, jobs, client, user_id, post, forwarding, line
+                    )
                 except LoginRefused as refused:
                     if refused.refusal is Refusal.SESSION_ENDED:
                         raise

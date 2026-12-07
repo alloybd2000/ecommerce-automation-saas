@@ -345,6 +345,13 @@ class Jobs:
             window_minutes=window_minutes,
         )
 
+    async def defer_forwards_given_up_note(
+        self, user_id: uuid.UUID, *, skipped: int, window_minutes: int
+    ) -> None:
+        await self._app.configure_task("forwards_given_up_note").defer_async(
+            user_id=str(user_id), skipped=skipped, window_minutes=window_minutes
+        )
+
     async def defer_delete_listener_forward(self, pickup_id: uuid.UUID) -> None:
         with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
             await self._app.configure_task(

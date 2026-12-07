@@ -11,6 +11,7 @@ receives, as Telegram would deliver them.
 
 import asyncio
 import itertools
+import time
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -80,6 +81,7 @@ class FakeForward:
     to: str | int
     forwarded_ids: list[int]
     delivered: bool = False
+    at: float = field(default_factory=time.monotonic)
 
 
 @dataclass
