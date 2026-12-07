@@ -1,3 +1,6 @@
+import io
+import json
+import logging
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -16,6 +19,7 @@ from sqlalchemy import text
 
 from app.config import Settings, libpq_url, sqlalchemy_url
 from app.identity import allowlist_telegram_user, remove_from_allowlist
+from app.log import configure_logging
 from app.main import create_app
 from tests.fake_daraz import FakeDaraz
 from tests.fake_mtproto import FakeMtproto
@@ -407,3 +411,17 @@ async def log_in(app: FastAPI, request: pytest.FixtureRequest) -> AsyncIterator[
             return Portal(http, login.json()["csrf_token"], telegram_user_id)
 
         yield _log_in
+
+
+LogLines = Callable[[], list[dict[str, Any]]]
+
+
+@pytest.fixture
+def log_lines() -> Iterator[LogLines]:
+    """Configures the app's JSON logging into a buffer; call to read the lines so far."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    stream = io.StringIO()
+    configure_logging("INFO", stream=stream)
+    yield lambda: [json.loads(line) for line in stream.getvalue().splitlines()]
+    root.handlers, root.level = saved_handlers, saved_level
