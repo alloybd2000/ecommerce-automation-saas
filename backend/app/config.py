@@ -4,7 +4,7 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The job queues, each with a worker of its own (app/jobs.py).
-JOB_QUEUE_COUNT = 3
+JOB_QUEUE_COUNT = 4
 
 
 class DatabaseSettings(BaseSettings):
@@ -17,11 +17,11 @@ class DatabaseSettings(BaseSettings):
 
 class Settings(DatabaseSettings):
     # Database connections this process may hold. The app's pool (pool size plus
-    # overflow), the job queue's pool, and one LISTEN connection per job queue (three)
+    # overflow), the job queue's pool, and one LISTEN connection per job queue (four)
     # when `jobs_listen_notify` is on: together they must fit in
     # `database_connection_limit`, which is the pool size of the Supabase pooler
     # (Database settings → Connection pooling). Over it, the pooler refuses connections.
-    # The defaults add up to 13 of the pooler's 15: the rest is for the migrations and
+    # The defaults add up to 14 of the pooler's 15: the rest is for the migrations and
     # the CLI.
     database_pool_size: int = 5
     database_max_overflow: int = 2
@@ -55,6 +55,9 @@ class Settings(DatabaseSettings):
     jobs_conversion_concurrency: int = 2
     jobs_publishing_concurrency: int = 3
     jobs_replies_concurrency: int = 2
+    # Result lines of auto-published drafts sent at once. They wait for the master
+    # channel's turn, so they have a queue apart from the quick jobs.
+    jobs_results_concurrency: int = 2
     # A job still marked as running whose worker has sent no heartbeat for this long was
     # left by a killed process, and is queued again. Workers send one every 10 s.
     jobs_stalled_after_seconds: float = 30.0

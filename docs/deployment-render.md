@@ -130,7 +130,7 @@ Render generates `TELEGRAM_WEBHOOK_SECRET` itself (step 3). Use a new
 
 ### Job queues and database connections
 
-Jobs run in three queues, each with its own worker, so one kind never waits behind
+Jobs run in four queues, each with its own worker, so one kind never waits behind
 another. The defaults fit the Supabase pooler's default pool size of 15 and need no
 variable on Render.
 
@@ -139,6 +139,7 @@ variable on Render.
 | `JOBS_CONVERSION_CONCURRENCY` | 2 | Drafts converted at once |
 | `JOBS_PUBLISHING_CONCURRENCY` | 3 | Drafts published at once. Each destination channel still gets at most 1 message a second and 20 a minute, whatever this is |
 | `JOBS_REPLIES_CONCURRENCY` | 2 | Button answers, notes, alerts and edits sent at once |
+| `JOBS_RESULTS_CONCURRENCY` | 2 | Result lines of auto-published drafts sent at once (they wait for the master channel's turn) |
 | `DATABASE_POOL_SIZE` | 5 | Connections the app keeps open |
 | `DATABASE_MAX_OVERFLOW` | 2 | Extra connections it may open when those are busy |
 | `DATABASE_POOL_TIMEOUT_SECONDS` | 15 | A request or job that waits this long for a connection fails, with an error naming the pool's size |
@@ -149,8 +150,8 @@ variable on Render.
 | `PUBLISHING_RIGHTS_CHECK_REUSE_SECONDS` | 300 | A destination channel where the bot's rights were found fine this recently is not asked about again before a delivery. 0 asks every time |
 
 The service may hold `DATABASE_POOL_SIZE` + `DATABASE_MAX_OVERFLOW` + `JOBS_POOL_SIZE`
-connections, plus 3 for LISTEN when `JOBS_LISTEN_NOTIFY` is true: 13 with the defaults,
-which leaves 2 of the pooler's 15 for the migrations and the CLI. If
+connections, plus 4 for LISTEN when `JOBS_LISTEN_NOTIFY` is true: 14 with the defaults,
+which leaves 1 of the pooler's 15 for the migrations and the CLI. If
 that sum is over `DATABASE_CONNECTION_LIMIT`, the service refuses to start and the log
 says which numbers to change. To run more jobs at once, raise the pooler's pool size in
 Supabase first, then `DATABASE_CONNECTION_LIMIT` and the pool sizes with it. Keep the
