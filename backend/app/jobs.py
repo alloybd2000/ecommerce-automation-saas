@@ -26,11 +26,6 @@ MAX_RETRIES = 3
 # (MustWait): it is waited out this often before the job gives up, whatever else went
 # wrong meanwhile.
 MAX_RATE_LIMIT_RETRIES = 20
-# A draft waiting for its master channel's turn comes back after the wait, later the
-# second and third time, so a long queue of them doesn't keep the workers busy asking.
-# No later than this many times the wait: or the last drafts of a burst would stay away
-# long after the channel has room.
-MAX_TURN_WAIT_FACTOR = 3
 
 # Each queue has a worker of its own, so a job never waits behind another queue's jobs:
 # a button is answered while posts convert, and publishing starts while they convert.
@@ -39,9 +34,10 @@ PUBLISHING_QUEUE = "publishing"
 # Everything quick: button answers, notes, alerts, edits, checks. Procrastinate's
 # default queue, so jobs queued before the queues were split are still run.
 REPLIES_QUEUE = "default"
-# An auto-published draft's post and result line, sent once its master channel has room.
-# They wait for the channel's turn: among the quick jobs they would hold up a button's
-# answer, and among the conversions they would take the place of a draft.
+# What comes back for a turn in a master channel: a converted draft to be shown at the
+# turn booked for it, and an auto-published draft's post and result line. They wait for
+# that turn: among the quick jobs they would hold up a button's answer, and among the
+# conversions they would keep drafts from being converted (and auto-published) at all.
 RESULTS_QUEUE = "results"
 _QUEUE_OF = {
     "send_preview": CONVERSION_QUEUE,
@@ -228,15 +224,16 @@ class Jobs:
     async def defer_send_preview_after_wait(
         self, draft_id: uuid.UUID, wait_seconds: float, *, turn_waits: int
     ) -> None:
-        """Convert and show the draft once its master channel has room: after
-        `wait_seconds`, stretched by the times it has waited for that already
-        (`turn_waits`)."""
-        delay = wait_seconds * min(1 + turn_waits, MAX_TURN_WAIT_FACTOR)
+        """Show the draft at its booked turn in the master channel, `wait_seconds` from
+        now (`turn_waits`: how often it has waited for a turn already). It comes back in
+        the queue of what waits for such turns, not among the drafts still to convert."""
+        delay = max(wait_seconds - self._settings.turn_return_early_seconds, 0.0)
         with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
             await self._app.configure_task(
                 "send_preview",
                 queueing_lock=f"send_preview:{draft_id}",
                 schedule_in={"seconds": delay},
+                queue=RESULTS_QUEUE,
                 **_draft_lock(draft_id),
             ).defer_async(draft_id=str(draft_id), turn_waits=turn_waits + 1)
 
@@ -275,13 +272,21 @@ class Jobs:
         *,
         content: dict[str, Any] | None = None,
         step: str = "preview",
+        turn_taken: bool = False,
     ) -> None:
         """The result of an auto-published draft (with its preview first, given
-        `content`). One waiting job per draft and step: queued twice, sent once."""
+        `content`). One waiting job per draft and step: queued twice, sent once.
+        `turn_taken`: the result line's turn in the chat was taken with its preview's."""
         with contextlib.suppress(procrastinate.exceptions.AlreadyEnqueued):
             await self._app.configure_task(
                 "auto_result", queueing_lock=f"auto_result:{draft_id}:{step}"
-            ).defer_async(draft_id=str(draft_id), chat_id=chat_id, text=text, content=content)
+            ).defer_async(
+                draft_id=str(draft_id),
+                chat_id=chat_id,
+                text=text,
+                content=content,
+                turn_taken=turn_taken,
+            )
 
     async def defer_redraw_summary(self, draft_id: uuid.UUID) -> None:
         """Show a waiting draft's review summary as it stands now (one waiting redraw

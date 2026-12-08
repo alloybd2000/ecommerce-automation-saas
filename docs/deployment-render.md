@@ -139,7 +139,7 @@ variable on Render.
 | `JOBS_CONVERSION_CONCURRENCY` | 2 | Drafts converted at once |
 | `JOBS_PUBLISHING_CONCURRENCY` | 3 | Drafts published at once. Each destination channel still gets at most 1 message a second and 20 a minute, whatever this is |
 | `JOBS_REPLIES_CONCURRENCY` | 2 | Button answers, notes, alerts and edits sent at once |
-| `JOBS_RESULTS_CONCURRENCY` | 2 | Result lines of auto-published drafts sent at once (they wait for the master channel's turn) |
+| `JOBS_RESULTS_CONCURRENCY` | 2 | Converted drafts shown, and result lines of auto-published drafts sent, at once (they wait for the master channel's turn) |
 | `DATABASE_POOL_SIZE` | 5 | Connections the app keeps open |
 | `DATABASE_MAX_OVERFLOW` | 2 | Extra connections it may open when those are busy |
 | `DATABASE_POOL_TIMEOUT_SECONDS` | 15 | A request or job that waits this long for a connection fails, with an error naming the pool's size |
@@ -170,13 +170,17 @@ delivery to a destination channel. They need no variable on Render.
 | `MASTER_CHANNEL_INTERVAL_SECONDS` | 1 | Seconds between two messages to one master channel |
 | `MASTER_CHANNEL_MAX_PER_WINDOW` | 20 | Messages to one master channel per window (an album counts once per item) |
 | `MASTER_CHANNEL_WINDOW_SECONDS` | 60 | The window |
-| `CONVERTING_MESSAGE_MAX_WAITING` | 5 | While more of an operator's drafts than this are converting, a new one gets no "Converting…" message. 0: every draft gets one |
+| `TURN_WAIT_ON_THE_SPOT_SECONDS` | 3 | A job waits this long for a channel's turn where it is; for longer it frees its worker and comes back |
+| `TURN_RETURN_EARLY_SECONDS` | 2 | How long before a turn booked for it a job comes back (keep it below the wait on the spot) |
+| `CONVERTING_MESSAGE_MAX_WAITING` | 5 | While more of an operator's drafts than this are converting, a new one gets no "Converting…" message. 0: no such count is kept. Either way the message is left out when the channel has no turn free within a few seconds |
 | `CONVERTING_STUCK_AFTER_SECONDS` | 600 | `/tick` queues conversion again for a draft left converting this long |
 
 A draft shown for review is three messages ("Converting…", the post, the review
 summary), or two in a burst, so one master channel shows about 7 to 10 drafts a minute; an auto-published draft
-is two (the post and its result line). A draft that has to wait for its turn frees its
-worker and comes back. Telegram states 20 a minute for groups; for a channel the figure
+is two (the post and its result line). A draft that has to wait is given a turn of its
+own: it frees its worker, comes back for that turn, and is shown whole (its post and its
+review summary together). Turns go in the order drafts were ready, and none goes unused.
+Telegram states 20 a minute for groups; for a channel the figure
 is a cautious guess. Raise `MASTER_CHANNEL_MAX_PER_WINDOW` to try more: if Telegram
 answers 429, the bot waits as long as it says, and that costs none of a job's retries.
 

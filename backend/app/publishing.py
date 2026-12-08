@@ -31,7 +31,12 @@ from app.log import log_context
 from app.models import Channel, Delivery, Draft
 from app.telegram import tasks as telegram_tasks
 from app.telegram.client import TelegramClient, TelegramError
-from app.telegram.rate_limit import INLINE_WAIT_SECONDS, MustWait, SendRateLimiter, take_turn
+from app.telegram.rate_limit import (
+    MustWait,
+    SendRateLimiter,
+    pause_within_a_turn,
+    take_turn,
+)
 from app.telegram.updates import ForwardedContent
 
 logger = logging.getLogger(__name__)
@@ -130,7 +135,7 @@ async def publish_job(
                 await publisher.settle_interrupted()
             while (claimed := await publisher.claim_next()) is not None:
                 if isinstance(claimed, _Wait):
-                    if claimed.seconds > INLINE_WAIT_SECONDS:
+                    if claimed.seconds > settings.turn_wait_on_the_spot_seconds:
                         # Free the worker for other jobs; carry on when the limits allow.
                         await jobs.defer_publish(uuid.UUID(draft_id), in_seconds=claimed.seconds)
                         return
@@ -215,8 +220,18 @@ class _Publisher:
             chat_id, user_id = draft.review_chat_id, draft.user_id
             assert chat_id is not None
             try:
+                progress_turn_taken = False
                 if not draft.preview_message_ids:
-                    await take_turn(self.master_limiter, chat_id, max(1, len(content.media)))
+                    # No turn is booked: a master channel with others waiting for it is
+                    # as good as full, and this draft does not wait for it. The post's
+                    # turn and the line's under it are taken as one.
+                    progress_turn_taken = True
+                    await take_turn(
+                        self.master_limiter,
+                        chat_id,
+                        max(1, len(content.media)) + 1,
+                        patience=self.master_limiter.limits.channel_interval_seconds,
+                    )
                     draft.preview_message_ids = await drafts.send_post(
                         self.telegram, chat_id, content
                     )
@@ -225,7 +240,14 @@ class _Publisher:
                 total = await db.scalar(
                     select(func.count()).where(Delivery.draft_id == self.draft_id)
                 )
-                await take_turn(self.master_limiter, chat_id)
+                if progress_turn_taken:
+                    await pause_within_a_turn(self.master_limiter, chat_id)
+                else:
+                    await take_turn(
+                        self.master_limiter,
+                        chat_id,
+                        patience=self.master_limiter.limits.channel_interval_seconds,
+                    )
                 sent = await self.telegram.send_message(
                     chat_id, _progress(total or 0), link_preview=False
                 )
@@ -537,23 +559,34 @@ async def auto_result_job(
     chat_id: int,
     text: str,
     content: dict[str, Any] | None = None,
+    turn_taken: bool = False,
 ) -> None:
     """Tell the operator how an auto-published draft went: with its preview first when
-    `content` is given. Once the preview is sent (or refused for good), the result goes
+    `content` is given (`turn_taken`: the result line's turn in the chat was taken with
+    that preview's). Once the preview is sent (or refused for good), the result goes
     on in a job of its own, so a retry doesn't send the preview again."""
     telegram: TelegramClient = context.additional_context["telegram"]
     jobs: Jobs = context.additional_context["jobs"]
-    # A long wait for the chat's turn is retried by the job's retry policy (MustWait).
+    # A long wait for the chat's turn books it; the job's retry policy brings the job
+    # back for it (MustWait).
     limiter: SendRateLimiter = context.additional_context["master_rate_limiter"]
     with log_context(draft_id=draft_id):
         if content is not None:
             post = ForwardedContent.from_json(content)
-            await take_turn(limiter, chat_id, max(1, len(post.media)))
+            # The post's turn and the result line's under it are taken as one.
+            await take_turn(
+                limiter, chat_id, max(1, len(post.media)) + 1, key=f"{draft_id}:result-post"
+            )
             with telegram_tasks.permanent_errors_ignored("auto-publish preview not sent"):
                 await drafts.send_post(telegram, chat_id, post)
-            await jobs.defer_auto_result(uuid.UUID(draft_id), chat_id, text, step="result")
+            await jobs.defer_auto_result(
+                uuid.UUID(draft_id), chat_id, text, step="result", turn_taken=True
+            )
             return
-        await take_turn(limiter, chat_id)
+        if turn_taken:
+            await pause_within_a_turn(limiter, chat_id)
+        else:
+            await take_turn(limiter, chat_id, key=f"{draft_id}:result")
         with telegram_tasks.permanent_errors_ignored("auto-publish result not sent"):
             await telegram.send_message(chat_id, text, link_preview=False)
 

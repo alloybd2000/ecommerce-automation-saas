@@ -32,7 +32,12 @@ from app.models import Draft, ListenedChannel
 from app.publishing_settings import ApprovalMode
 from app.telegram import tasks as telegram_tasks
 from app.telegram.client import TelegramClient, TelegramError
-from app.telegram.rate_limit import MustWait, SendRateLimiter, take_turn
+from app.telegram.rate_limit import (
+    MustWait,
+    SendRateLimiter,
+    pause_within_a_turn,
+    take_turn,
+)
 from app.telegram.updates import ButtonPress, EditedPost, ForwardedContent, forwarded_content
 
 logger = logging.getLogger(__name__)
@@ -80,8 +85,10 @@ async def send_summary(
     *,
     failed_links: bool = False,
 ) -> int:
-    """Send the summary with the review buttons. Returns its message ID."""
-    await take_turn(limiter, chat_id)
+    """Send the summary with the review buttons, under the draft's post. Returns its
+    message ID. Its turn in the chat was taken with the post's (`_show`), so that it
+    follows the post at once: it only keeps the pause after it."""
+    await pause_within_a_turn(limiter, chat_id)
     sent = await telegram.send_message(
         chat_id,
         summary_text(link_lines, failed_links=failed_links),
@@ -101,8 +108,9 @@ async def send_preview_job(
     time, or both updated after a retry.
 
     What it sends to the master channel keeps to Telegram's limits, as deliveries do.
-    When the channel's turn is far off, the job lets go of its worker and comes back for
-    the rest (`turn_waits`: how often it has): every step is recorded once done."""
+    When the channel's turn is far off, the turn is booked, and the job lets go of its
+    worker and comes back for it (`turn_waits`: how often it has): every step is recorded
+    once done."""
     dependencies = context.additional_context
     sessionmaker: async_sessionmaker[AsyncSession] = dependencies["sessionmaker"]
     telegram: TelegramClient = dependencies["telegram"]
@@ -194,8 +202,9 @@ async def _acknowledge(
     channel the first time (the draft is reviewed there from then on), or the summary
     saying so (without its buttons) on a retry. Without a usable master channel nothing is
     shown: the draft is held once it is converted. Nor when `quiet`, or more than `quiet_above` of
-    the operator's drafts are converting (0: never): in a burst the message would only
-    use up the channel's turns, and the draft is shown as soon as it is ready. False when
+    the operator's drafts are converting (0: never), or the channel has no turn free
+    soon: in a burst the message would only use up the channel's turns and hold the
+    draft up, and the draft is shown as soon as it is ready. False when
     the draft is not waiting for that."""
     async with sessionmaker() as db:
         draft = await db.get(Draft, draft_id, with_for_update=True)
@@ -211,7 +220,13 @@ async def _acknowledge(
             chat_id = draft.review_chat_id or await master_channel.usable_chat_id(db, draft.user_id)
             if chat_id is None or quiet or await _many_converting(db, draft.user_id, quiet_above):
                 return True
-            await take_turn(limiter, chat_id)
+            try:
+                # No turn is booked for it: said only while the channel has room, now or
+                # after the pause between two messages.
+                await take_turn(limiter, chat_id, patience=limiter.limits.channel_interval_seconds)
+            except MustWait:
+                logger.info("master channel busy: converting without saying so")
+                return True
             try:
                 sent = await telegram.send_message(chat_id, CONVERTING)
             except TelegramError as error:
@@ -334,7 +349,10 @@ async def _show(
     # Again: going to review after all may have rolled back the chat chosen just now.
     draft.review_chat_id = chat_id
     if not draft.preview_message_ids:
-        await take_turn(limiter, chat_id, max(1, len(content.media)))
+        # The post's turn and its summary's are taken as one, so that the summary never
+        # trails its post by a queue's length.
+        messages = max(1, len(content.media)) + (1 if draft.summary_message_id is None else 0)
+        await take_turn(limiter, chat_id, messages, key=f"{draft.id}:post")
         draft.preview_message_ids = await drafts.send_post(telegram, chat_id, content)
         draft.publishable_content = content.to_json()
         await session.commit()
@@ -355,7 +373,12 @@ async def _show(
         draft.summary_message_id = None
     if draft.summary_message_id is None:
         draft.summary_message_id = await send_summary(
-            telegram, limiter, chat_id, draft.id, lines, failed_links=failed
+            telegram,
+            limiter,
+            chat_id,
+            draft.id,
+            lines,
+            failed_links=failed,
         )
         await session.commit()
         await session.refresh(draft, with_for_update=True)

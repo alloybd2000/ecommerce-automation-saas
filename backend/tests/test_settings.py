@@ -57,3 +57,8 @@ def test_without_listen_notify_no_connections_are_counted_for_it() -> None:
     )
 
     assert settings.database_max_overflow == 3
+
+
+def test_a_job_may_not_come_back_for_its_turn_earlier_than_it_would_wait_on_the_spot() -> None:
+    with pytest.raises(ValueError, match="TURN_RETURN_EARLY_SECONDS.*less than"):
+        _settings(turn_return_early_seconds=3.0, turn_wait_on_the_spot_seconds=3.0)

@@ -3,9 +3,9 @@ posts at once, with the same products over and over. Run with `pytest -m burst`.
 
 Time is shortened fifteen times: a channel may get 20 messages in four seconds here,
 where Telegram allows 20 a minute, and the fake Telegram answers 429 to one that gets
-more. Four seconds is longer than a job waits for a channel's turn on the spot (three),
-so drafts let go of their worker and come back, as they do in a real burst. The workers
-run as in production, each queue with its own."""
+more. The waits a job makes for a channel's turn are shortened alike, so drafts let go of
+their worker and come back for a booked turn, as they do in a real burst. The workers run
+as in production, each queue with its own."""
 
 import asyncio
 import time
@@ -34,14 +34,14 @@ POSTS = SOURCES * POSTS_PER_SOURCE
 MINUTE = 4.0
 # How long the whole burst may take to get through.
 DEADLINE_SECONDS = 600.0
-# What the pipeline must manage, in posts a (shortened) minute: about half of the slowest
-# of the first green runs, so that it fails on a real slowdown and not on a slow machine.
-# Shown in the master channel: 4.2 to 9.3 measured. Its limit allows about 9 (every draft
-# is two or three messages there); drafts that waited for their turn sometimes come back
-# after it has passed, which is what the lower figures are (ticket 12).
-# Published by the first post of each product: 9.0 to 18.5 measured.
-CONVERSION_FLOOR = 2.0
-PUBLISHING_FLOOR = 4.5
+# What the pipeline must manage, in posts a (shortened) minute, so that it fails on a real
+# slowdown and not on a slow machine.
+# Shown in the master channel: 9.3 measured, run after run, which is what its limit
+# allows (every draft is two messages there, and waits for a turn booked for it).
+# Published by the first post of each product: 18.1 to 18.7 measured, of the 20 a
+# destination channel may get.
+CONVERSION_FLOOR = 7.0
+PUBLISHING_FLOOR = 12.0
 
 pytestmark = [
     pytest.mark.burst,
@@ -59,6 +59,12 @@ pytestmark = [
         merchant_call_gap_max_seconds=0.02,
         listener_forward_gap_seconds=0.005,
         converting_message_max_waiting=5,
+        # At this scale of time: how long a job waits for a turn on the spot (3 s), how
+        # early it comes back for a booked one (2 s), and how late a worker may pick it
+        # up (5 s).
+        turn_wait_on_the_spot_seconds=0.2,
+        turn_return_early_seconds=0.13,
+        jobs_polling_interval_seconds=0.3,
         # An album's parts arrive while the workers run: they wait for each other.
         album_quiet_seconds=0.3,
     ),

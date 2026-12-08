@@ -55,8 +55,8 @@ class Settings(DatabaseSettings):
     jobs_conversion_concurrency: int = 2
     jobs_publishing_concurrency: int = 3
     jobs_replies_concurrency: int = 2
-    # Result lines of auto-published drafts sent at once. They wait for the master
-    # channel's turn, so they have a queue apart from the quick jobs.
+    # Converted drafts shown, and result lines of auto-published drafts sent, at once.
+    # They wait for the master channel's turn, so they have a queue of their own.
     jobs_results_concurrency: int = 2
     # A job still marked as running whose worker has sent no heartbeat for this long was
     # left by a killed process, and is queued again. Workers send one every 10 s.
@@ -84,7 +84,8 @@ class Settings(DatabaseSettings):
     converting_stuck_after_seconds: float = 10 * 60
     # While more than this many of an operator's drafts are converting, a new one gets no
     # "Converting…" message in the master channel: in a burst it would only use up the
-    # channel's turns. 0: every draft gets one.
+    # channel's turns. 0: no such count is kept. Either way the message is left out when
+    # the channel has no turn free within a few seconds.
     converting_message_max_waiting: int = 5
 
     # Publishing rate limits (Telegram's guidance): per channel, one message per interval
@@ -103,6 +104,11 @@ class Settings(DatabaseSettings):
     master_channel_interval_seconds: float = 1.0
     master_channel_max_per_window: int = 20
     master_channel_window_seconds: float = 60.0
+    # A job waits this long for a channel's turn on the spot; for a longer wait it frees
+    # its worker and comes back, this long before a turn booked for it (the shorter of
+    # the two: it waits the rest on the spot).
+    turn_wait_on_the_spot_seconds: float = 3.0
+    turn_return_early_seconds: float = 2.0
 
     # Before a delivery the bot's rights in the destination channel are checked (one Bot
     # API call, and a write to the database). A channel found fine this recently is not
@@ -195,6 +201,13 @@ class Settings(DatabaseSettings):
         needed = (
             self.database_pool_size + self.database_max_overflow + self.jobs_pool_size + listening
         )
+        if self.turn_return_early_seconds >= self.turn_wait_on_the_spot_seconds:
+            raise ValueError(
+                f"TURN_RETURN_EARLY_SECONDS ({self.turn_return_early_seconds}) must be "
+                f"less than TURN_WAIT_ON_THE_SPOT_SECONDS "
+                f"({self.turn_wait_on_the_spot_seconds}): a job back for its turn waits "
+                "the rest on the spot."
+            )
         if needed > self.database_connection_limit:
             raise ValueError(
                 f"The service may open {needed} database connections "
