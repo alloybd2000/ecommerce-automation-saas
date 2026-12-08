@@ -1,3 +1,6 @@
+import io
+import json
+import logging
 import os
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -16,6 +19,7 @@ from sqlalchemy import text
 
 from app.config import Settings, libpq_url, sqlalchemy_url
 from app.identity import allowlist_telegram_user, remove_from_allowlist
+from app.log import configure_logging
 from app.main import create_app
 from tests.fake_daraz import FakeDaraz
 from tests.fake_mtproto import FakeMtproto
@@ -88,6 +92,15 @@ def settings(database_url: str, request: pytest.FixtureRequest) -> Settings:
         # Call Daraz without the human-like pauses, unless a test is about them.
         merchant_call_gap_min_seconds=0,
         merchant_call_gap_max_seconds=0,
+        # No pause between two messages to a master channel, unless a test is about it.
+        master_channel_interval_seconds=0,
+        # A listener forwards without pausing between posts, unless a test is about it.
+        listener_forward_gap_seconds=0,
+        # The bot's rights in a channel are checked before every delivery, unless a test
+        # is about reusing a check.
+        publishing_rights_check_reuse_seconds=0,
+        # Every draft says "Converting…", however many wait, unless a test is about that.
+        converting_message_max_waiting=0,
     )
     return defaults.model_copy(update=marker.kwargs if marker else {})
 
@@ -165,6 +178,17 @@ RunJobs = Callable[[], Awaitable[None]]
 def run_jobs(app: FastAPI) -> RunJobs:
     async def _run() -> None:
         await app.state.jobs.run_until_idle()
+
+    return _run
+
+
+@pytest.fixture
+def run_workers(app: FastAPI) -> RunJobs:
+    """Run the jobs as production does: each queue with its own worker, several jobs at
+    once. `run_jobs` runs them one at a time, which keeps a test's calls in order."""
+
+    async def _run() -> None:
+        await app.state.jobs.run_workers_until_idle()
 
     return _run
 
@@ -390,3 +414,17 @@ async def log_in(app: FastAPI, request: pytest.FixtureRequest) -> AsyncIterator[
             return Portal(http, login.json()["csrf_token"], telegram_user_id)
 
         yield _log_in
+
+
+LogLines = Callable[[], list[dict[str, Any]]]
+
+
+@pytest.fixture
+def log_lines() -> Iterator[LogLines]:
+    """Configures the app's JSON logging into a buffer; call to read the lines so far."""
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    stream = io.StringIO()
+    configure_logging("INFO", stream=stream)
+    yield lambda: [json.loads(line) for line in stream.getvalue().splitlines()]
+    root.handlers, root.level = saved_handlers, saved_level

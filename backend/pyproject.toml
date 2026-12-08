@@ -37,7 +37,10 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
+# The burst test takes a while: `pytest -m burst` runs it, the plain run leaves it out.
+addopts = "-m 'not burst'"
 markers = [
+    "burst: a campaign burst through the whole pipeline (tests/test_burst.py); slow",
     "settings(**overrides): settings for this test (tests/conftest.py)",
     "without_master_channel: operators logged in by this test have no master channel",
 ]

@@ -7,7 +7,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
-from app import duplicates, expiry, master_channel, publishing, publishing_settings
+from app import duplicates, expiry, master_channel, publishing, publishing_settings, review
 from app.config import Settings
 from app.listener import expiry as listener_expiry
 from app.listener import pickups
@@ -24,7 +24,13 @@ async def tick(
     if not expected or secret is None or not hmac.compare_digest(secret, expected):
         raise HTTPException(status_code=401, detail="Invalid tick secret")
     sessionmaker, jobs = request.app.state.sessionmaker, request.app.state.jobs
+    await jobs.requeue_stalled()
     await publishing.resume_interrupted(sessionmaker, jobs)
+    await review.resume_converting(
+        sessionmaker,
+        jobs,
+        stuck_after=timedelta(seconds=settings.converting_stuck_after_seconds),
+    )
     await expiry.queue_due(
         sessionmaker,
         jobs,

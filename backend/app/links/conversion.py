@@ -58,21 +58,55 @@ class MerchantPacer:
     def __init__(self, min_gap_seconds: float, max_gap_seconds: float) -> None:
         self._gap = (min_gap_seconds, max_gap_seconds)
         self._last: dict[tuple[uuid.UUID, str], float] = {}
+        # How many links each operator has had made by a merchant, in this process.
+        self._made: defaultdict[tuple[uuid.UUID, str], int] = defaultdict(int)
         self._locks: defaultdict[tuple[uuid.UUID, str], asyncio.Lock] = defaultdict(asyncio.Lock)
 
     @asynccontextmanager
-    async def turn(self, user_id: uuid.UUID, merchant: str) -> AsyncIterator[None]:
-        """Wait until the operator may call the merchant again, then make the call."""
+    async def turn(self, user_id: uuid.UUID, merchant: str) -> AsyncIterator["_Turn"]:
+        """The operator's turn with the merchant: one draft has it at a time. Inside it,
+        `wait_for_gap`, call the merchant, then `call_ended`. A turn given up without a
+        call (the link turned out to be known) costs the next one no gap."""
         key = (user_id, merchant)
         async with self._locks[key]:
-            if (last := self._last.get(key)) is not None:
-                wait = last + random.uniform(*self._gap) - time.monotonic()
-                if wait > 0:
-                    await asyncio.sleep(wait)
+            turn = _Turn(self._last.get(key), self._gap, self._made[key])
             try:
-                yield
+                yield turn
             finally:
-                self._last[key] = time.monotonic()
+                if turn.last_call is not None:
+                    self._last[key] = turn.last_call
+                self._made[key] = turn.made
+
+    def made(self, user_id: uuid.UUID, merchant: str) -> int:
+        """How many links the operator has had made by the merchant so far. Unchanged
+        since a draft looked in the operator's cache, the cache holds nothing new."""
+        return self._made[(user_id, merchant)]
+
+
+class _Turn:
+    """One turn of an operator with a merchant (MerchantPacer.turn)."""
+
+    def __init__(self, last_call: float | None, gap: tuple[float, float], made: int) -> None:
+        # When the operator's latest call to the merchant ended (monotonic), if any.
+        self.last_call = last_call
+        self._gap = gap
+        # MerchantPacer.made, as it stands in this turn.
+        self.made = made
+
+    async def wait_for_gap(self) -> None:
+        """Wait until the operator may call the merchant again."""
+        if self.last_call is not None:
+            wait = self.last_call + random.uniform(*self._gap) - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+
+    def call_ended(self) -> None:
+        """The call to the merchant has ended, answered or not: the gap starts now."""
+        self.last_call = time.monotonic()
+
+    def link_made(self) -> None:
+        """The call made a link, now in the operator's cache."""
+        self.made += 1
 
 
 @dataclass(frozen=True)
@@ -124,7 +158,17 @@ class Converter:
                     for link in links:
                         await self.fail(link, _not_enabled(merchant))
                     continue
-                await _MerchantRun(self, user_id, adapter).convert(links)
+                run = _MerchantRun(self, user_id, adapter)
+                await run.convert(links)
+                # What a change to the pacing is judged by: how many links needed the
+                # merchant, and how long the draft waited for its turns with it.
+                with log_context(
+                    from_cache=run.from_cache,
+                    generated=run.generated,
+                    failed=len(links) - run.from_cache - run.generated,
+                    waited_seconds=round(run.waited_seconds, 1),
+                ):
+                    logger.info("links converted")
 
     async def fail(self, link: _Link, reason: str) -> None:
         await self.record(link, LinkStatus.FAILED, error=reason)
@@ -173,6 +217,35 @@ class Converter:
                 )
             )
 
+    async def record_cached(self, user_id: uuid.UUID, links: Sequence[_Link]) -> list[_Link]:
+        """Answer from the operator's cache every link that is in it, in one go: one
+        lookup for them all, and their results recorded together. Returns the links the
+        cache could not answer, in their order."""
+        async with self.sessionmaker() as db:
+            known = {
+                key: url
+                for key, url in await db.execute(
+                    select(AffiliateLinkCache.product_key, AffiliateLinkCache.affiliate_url).where(
+                        AffiliateLinkCache.user_id == user_id,
+                        AffiliateLinkCache.product_key.in_({link.product.key for link in links}),
+                        AffiliateLinkCache.expires_at > datetime.now(UTC),
+                    )
+                )
+            }
+            for link in links:
+                if link.product.key in known:
+                    await db.execute(
+                        update(LinkResultRow)
+                        .where(LinkResultRow.id == link.id)
+                        .values(
+                            status=LinkStatus.CACHED,
+                            affiliate_url=known[link.product.key],
+                            error=None,
+                        )
+                    )
+            await db.commit()
+        return [link for link in links if link.product.key not in known]
+
 
 class _MerchantRun:
     """One draft's links of one merchant, converted in reading order."""
@@ -186,13 +259,34 @@ class _MerchantRun:
         # Why no further link can be made (not connected, expired…), once that is known.
         self._stopped: str | None = None
         self._verified = False
+        # How its links were answered, and how long it waited for its turns to ask.
+        self.from_cache = 0
+        self.generated = 0
+        self.waited_seconds = 0.0
+        # MerchantPacer.made (a count) as it was when this run looked in the operator's
+        # cache for all its links: while it is unchanged, the cache has nothing the run
+        # hasn't seen.
+        self._cache_as_of = 0
+        # The links this run had made, by product: a product linked twice is asked for
+        # once.
+        self._own_links: dict[str, str] = {}
 
     async def convert(self, links: list[_Link]) -> None:
-        for link in links:
-            if (url := await self.converter.cached(self.user_id, link.product.key)) is not None:
-                await self.converter.record(link, LinkStatus.CACHED, affiliate_url=url)
-                continue
+        # Noted before looking: a link made meanwhile then shows as a change.
+        self._cache_as_of = self.converter.pacer.made(self.user_id, self.adapter.id)
+        unknown = await self.converter.record_cached(self.user_id, links)
+        self.from_cache += len(links) - len(unknown)
+        for link in unknown:
             await self._generate(link)
+
+    async def _from_cache(self, link: _Link) -> bool:
+        """Answer the link from the operator's cache, if it is there."""
+        url = await self.converter.cached(self.user_id, link.product.key)
+        if url is None:
+            return False
+        await self.converter.record(link, LinkStatus.CACHED, affiliate_url=url)
+        self.from_cache += 1
+        return True
 
     async def _generate(self, link: _Link) -> None:
         if self._stopped is None and self._credentials is None:
@@ -200,12 +294,50 @@ class _MerchantRun:
         if self._stopped is not None or self._credentials is None:
             await self.converter.fail(link, self._stopped or UNEXPECTED_ERROR)
             return
+        if (own := self._own_links.get(link.product.key)) is not None:
+            await self.converter.record(link, LinkStatus.CACHED, affiliate_url=own)
+            self.from_cache += 1
+            return
         credentials, connected_at = self._credentials
-        try:
-            async with self.converter.pacer.turn(self.user_id, self.adapter.id):
-                asked_at = datetime.now(UTC)
+        waiting_since = time.monotonic()
+        async with self.converter.pacer.turn(self.user_id, self.adapter.id) as turn:
+            # Now that the turn is ours, the cache is asked again if another draft had a
+            # link made since this run looked: it may be this product's (recorded within
+            # that draft's turn). Then there is no call, and the next call waits no gap
+            # for this turn.
+            # (The run's view of the cache is not brought up to date by this: only this
+            # link is looked up, so its later links are looked up in their turns too.)
+            if turn.made != self._cache_as_of and await self._from_cache(link):
+                self.waited_seconds += time.monotonic() - waiting_since
+                return
+            await turn.wait_for_gap()
+            self.waited_seconds += time.monotonic() - waiting_since
+            asked_at = datetime.now(UTC)
+            try:
                 url = await self.adapter.generate(link.product, credentials)
-        except ConnectionExpired as expired:
+            except (ConnectionExpired, GenerationFailed) as refused:
+                failure: Exception | None = refused
+            except Exception as unexpected:
+                logger.exception("unexpected error while converting a link")
+                failure = unexpected
+            else:
+                failure = None
+                # Recorded before the turn is given up, so the next in line finds it.
+                # Only the call itself is guarded above: an error here is the
+                # database's, and the job's to retry.
+                await self.converter.record(
+                    link, LinkStatus.CONVERTED, affiliate_url=url, cache_for=self.user_id
+                )
+                self.generated += 1
+                turn.link_made()
+                self._own_links[link.product.key] = url
+                if self._cache_as_of == turn.made - 1:
+                    # Only this run's own link is new in the cache since it looked.
+                    self._cache_as_of = turn.made
+            finally:
+                # The gap to the next call counts from when this one ended.
+                turn.call_ended()
+        if isinstance(failure, ConnectionExpired):
             # The rest of this merchant's links fail fast: they would be refused too.
             self._stopped = CONNECTION_EXPIRED
             async with self.converter.sessionmaker() as db:
@@ -215,21 +347,17 @@ class _MerchantRun:
                     self.user_id,
                     self.adapter.id,
                     connected_at,
-                    str(expired),
+                    str(failure),
                 )
             logger.info("merchant connection expired during conversion")
             await self.converter.fail(link, CONNECTION_EXPIRED)
             return
-        except GenerationFailed as failed:
-            await self.converter.fail(link, failed.reason)
+        if isinstance(failure, GenerationFailed):
+            await self.converter.fail(link, failure.reason)
             return
-        except Exception:
-            logger.exception("unexpected error while converting a link")
+        if failure is not None:
             await self.converter.fail(link, UNEXPECTED_ERROR)
             return
-        await self.converter.record(
-            link, LinkStatus.CONVERTED, affiliate_url=url, cache_for=self.user_id
-        )
         if not self._verified:
             # Recorded at once, so an expiry found by a later link is what stays.
             self._verified = True

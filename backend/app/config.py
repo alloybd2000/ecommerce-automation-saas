@@ -1,5 +1,10 @@
-from pydantic import field_validator
+from typing import Self
+
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The job queues, each with a worker of its own (app/jobs.py).
+JOB_QUEUE_COUNT = 4
 
 
 class DatabaseSettings(BaseSettings):
@@ -11,6 +16,27 @@ class DatabaseSettings(BaseSettings):
 
 
 class Settings(DatabaseSettings):
+    # Database connections this process may hold. The app's pool (pool size plus
+    # overflow), the job queue's pool, and one LISTEN connection per job queue (four)
+    # when `jobs_listen_notify` is on: together they must fit in
+    # `database_connection_limit`, which is the pool size of the Supabase pooler
+    # (Database settings → Connection pooling). Over it, the pooler refuses connections.
+    # The defaults add up to 14 of the pooler's 15: the rest is for the migrations and
+    # the CLI.
+    database_pool_size: int = 5
+    database_max_overflow: int = 2
+    # A request or job that waits this long for a connection of the app's pool fails,
+    # with an error that names the pool's size.
+    database_pool_timeout_seconds: float = 15.0
+    jobs_pool_size: int = 3
+    database_connection_limit: int = 15
+    # A pooled connection idle this long is checked before it is used again, and replaced
+    # if it no longer works; one used more recently is taken to work (app/db.py). 0
+    # checks before every use, a round trip to the database each time.
+    database_ping_after_idle_seconds: float = 30.0
+    # A pooled connection is replaced once it is this old.
+    database_pool_recycle_seconds: float = 30 * 60
+
     telegram_bot_token: str
     telegram_webhook_secret: str
     telegram_api_base: str = "https://api.telegram.org"
@@ -24,6 +50,17 @@ class Settings(DatabaseSettings):
     # Supabase transaction pooler), set this to false and the worker polls instead.
     jobs_listen_notify: bool = True
     jobs_polling_interval_seconds: float = 5.0
+    # How many jobs of each queue run at once (app/jobs.py): converting drafts,
+    # publishing them, and everything quick (button answers, notes, alerts, edits).
+    jobs_conversion_concurrency: int = 2
+    jobs_publishing_concurrency: int = 3
+    jobs_replies_concurrency: int = 2
+    # Converted drafts shown, and result lines of auto-published drafts sent, at once.
+    # They wait for the master channel's turn, so they have a queue of their own.
+    jobs_results_concurrency: int = 2
+    # A job still marked as running whose worker has sent no heartbeat for this long was
+    # left by a killed process, and is queued again. Workers send one every 10 s.
+    jobs_stalled_after_seconds: float = 30.0
     # First backoff before retrying a transient failure; doubles on each retry.
     jobs_retry_base_delay_seconds: float = 2.0
 
@@ -42,6 +79,15 @@ class Settings(DatabaseSettings):
     album_quiet_seconds: float = 2.0
     album_max_wait_seconds: float = 10.0
 
+    # A draft still converting this long after anything was last done to it has lost its
+    # job (it failed for good, or was lost): /tick queues its conversion again.
+    converting_stuck_after_seconds: float = 10 * 60
+    # While more than this many of an operator's drafts are converting, a new one gets no
+    # "Converting…" message in the master channel: in a burst it would only use up the
+    # channel's turns. 0: no such count is kept. Either way the message is left out when
+    # the channel has no turn free within a few seconds.
+    converting_message_max_waiting: int = 5
+
     # Publishing rate limits (Telegram's guidance): per channel, one message per interval
     # and at most so many per window (an album counts once per item); and an overall
     # rate for the shared bot, which serves every operator.
@@ -49,6 +95,25 @@ class Settings(DatabaseSettings):
     publishing_channel_max_per_window: int = 20
     publishing_channel_window_seconds: float = 60.0
     publishing_bot_max_per_second: int = 25
+    # The same limits for what the bot sends to an operator's master channel (a draft's
+    # "Converting…", post and review summary; an auto-published draft's post and result
+    # line).
+    # They count toward the bot's overall rate too. Telegram states the per-minute figure
+    # for groups; for a channel it is a cautious guess, and it caps a master channel at
+    # about 7 drafts shown for review a minute. A 429 is waited out either way.
+    master_channel_interval_seconds: float = 1.0
+    master_channel_max_per_window: int = 20
+    master_channel_window_seconds: float = 60.0
+    # A job waits this long for a channel's turn on the spot; for a longer wait it frees
+    # its worker and comes back, this long before a turn booked for it (the shorter of
+    # the two: it waits the rest on the spot).
+    turn_wait_on_the_spot_seconds: float = 3.0
+    turn_return_early_seconds: float = 2.0
+
+    # Before a delivery the bot's rights in the destination channel are checked (one Bot
+    # API call, and a write to the database). A channel found fine this recently is not
+    # asked about again; a post it then refuses still marks it. 0 checks every time.
+    publishing_rights_check_reuse_seconds: float = 5 * 60
 
     # A delivery still being sent after this long was interrupted (its process died): no
     # send takes longer, as Bot API calls time out after 10 s. Until then, another
@@ -105,7 +170,10 @@ class Settings(DatabaseSettings):
     listener_check_seconds: float = 60.0
     # Run the listener (operators' connected accounts, listening) in this process.
     listener_run: bool = True
-    # A forward Telegram asks to delay longer than this is given up (and logged).
+    # A listener account's forwards to the bot go one at a time, this far apart.
+    listener_forward_gap_seconds: float = 1.0
+    # A wait Telegram asks of a listener account (FloodWait) up to this long is waited
+    # out on the spot; a longer one makes its forwards wait, and they follow after it.
     listener_flood_wait_max_seconds: float = 5 * 60
     # A forward reaching the bot is matched to the listener's pickup of the post if its
     # latest forward attempt started at most this long ago; pickups are kept this long.
@@ -126,6 +194,30 @@ class Settings(DatabaseSettings):
     def _empty_is_unset(cls, value: object) -> object:
         """`NAME=` in .env (as .env.example has them) means not set, not a bad number."""
         return None if value == "" else value
+
+    @model_validator(mode="after")
+    def _connections_fit(self) -> Self:
+        listening = JOB_QUEUE_COUNT if self.jobs_listen_notify else 0
+        needed = (
+            self.database_pool_size + self.database_max_overflow + self.jobs_pool_size + listening
+        )
+        if self.turn_return_early_seconds >= self.turn_wait_on_the_spot_seconds:
+            raise ValueError(
+                f"TURN_RETURN_EARLY_SECONDS ({self.turn_return_early_seconds}) must be "
+                f"less than TURN_WAIT_ON_THE_SPOT_SECONDS "
+                f"({self.turn_wait_on_the_spot_seconds}): a job back for its turn waits "
+                "the rest on the spot."
+            )
+        if needed > self.database_connection_limit:
+            raise ValueError(
+                f"The service may open {needed} database connections "
+                f"(DATABASE_POOL_SIZE {self.database_pool_size} + DATABASE_MAX_OVERFLOW "
+                f"{self.database_max_overflow} + JOBS_POOL_SIZE {self.jobs_pool_size} + "
+                f"{listening} for LISTEN), more than DATABASE_CONNECTION_LIMIT "
+                f"({self.database_connection_limit}). Lower them, or raise the pooler's "
+                "pool size and the limit with it."
+            )
+        return self
 
     @property
     def libpq_url(self) -> str:

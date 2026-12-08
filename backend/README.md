@@ -1,7 +1,7 @@
 # Backend
 
 One FastAPI process holds the portal API, the Telegram webhook, `/health`, `/tick`, the
-Postgres-backed job worker (Procrastinate) and the listener (one Telethon client per
+Postgres-backed job workers (Procrastinate, one per queue) and the listener (one Telethon client per
 operator's listener connection). See `docs/adr/` for why.
 
 ## Quick start
@@ -139,8 +139,15 @@ crafted requests and run against a real Postgres. What the backend calls is fake
 outbound HTTP layer: the Telegram Bot API (`tests/fake_telegram.py`), Daraz
 (`tests/fake_daraz.py`) and link targets (`tests/fake_web.py`). Operators' Telegram
 accounts are a fake MTProto client passed to `create_app` (`tests/fake_mtproto.py`), so no
-test opens a real Telegram connection. Tests run the job worker until the queue is empty
-before asserting.
+test opens a real Telegram connection. Tests run the jobs until the queue is empty before asserting: one at a time with
+`run_jobs`, or as production does, each queue with its own worker, with `run_workers`.
+
+One test is left out of the plain run because it takes a while:
+`docker compose run --rm backend pytest -m burst -s` sends a campaign burst through the
+whole pipeline (150 posts from 50 listened channels, with Telegram's limits shortened
+sixty times and enforced by the fake) and prints how fast it got through. It fails if a
+post is lost or sent twice, if Telegram had to answer 429, or if throughput falls below
+its floor (`tests/test_burst.py`).
 
 ## Operations
 

@@ -128,6 +128,78 @@ Render generates `TELEGRAM_WEBHOOK_SECRET` itself (step 3). Use a new
 5. Check it: `curl <backend>/health` should print `"status":"ok"` and `"database":"ok"`.
    The first request after a sleep can take 30–60 s.
 
+### Job queues and database connections
+
+Jobs run in four queues, each with its own worker, so one kind never waits behind
+another. The defaults fit the Supabase pooler's default pool size of 15 and need no
+variable on Render.
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `JOBS_CONVERSION_CONCURRENCY` | 2 | Drafts converted at once |
+| `JOBS_PUBLISHING_CONCURRENCY` | 3 | Drafts published at once. Each destination channel still gets at most 1 message a second and 20 a minute, whatever this is |
+| `JOBS_REPLIES_CONCURRENCY` | 2 | Button answers, notes, alerts and edits sent at once |
+| `JOBS_RESULTS_CONCURRENCY` | 2 | Converted drafts shown, and result lines of auto-published drafts sent, at once (they wait for the master channel's turn) |
+| `DATABASE_POOL_SIZE` | 5 | Connections the app keeps open |
+| `DATABASE_MAX_OVERFLOW` | 2 | Extra connections it may open when those are busy |
+| `DATABASE_POOL_TIMEOUT_SECONDS` | 15 | A request or job that waits this long for a connection fails, with an error naming the pool's size |
+| `JOBS_POOL_SIZE` | 3 | Connections of the job queue itself |
+| `DATABASE_CONNECTION_LIMIT` | 15 | The pooler's pool size (Supabase → **Database settings** → **Connection pooling**) |
+| `DATABASE_PING_AFTER_IDLE_SECONDS` | 30 | A pooled connection idle this long is checked before it is used again, and replaced if it no longer works. 0 checks before every use, one more round trip to the database each time |
+| `DATABASE_POOL_RECYCLE_SECONDS` | 1800 | A pooled connection is replaced once it is this old |
+| `PUBLISHING_RIGHTS_CHECK_REUSE_SECONDS` | 300 | A destination channel where the bot's rights were found fine this recently is not asked about again before a delivery. 0 asks every time |
+
+The service may hold `DATABASE_POOL_SIZE` + `DATABASE_MAX_OVERFLOW` + `JOBS_POOL_SIZE`
+connections, plus 4 for LISTEN when `JOBS_LISTEN_NOTIFY` is true: 14 with the defaults,
+which leaves 1 of the pooler's 15 for the migrations and the CLI. If
+that sum is over `DATABASE_CONNECTION_LIMIT`, the service refuses to start and the log
+says which numbers to change. To run more jobs at once, raise the pooler's pool size in
+Supabase first, then `DATABASE_CONNECTION_LIMIT` and the pool sizes with it. Keep the
+three concurrencies together at or below `DATABASE_POOL_SIZE` + `DATABASE_MAX_OVERFLOW`:
+a job holds a connection while it works. During a deploy the old and the new process
+overlap for a moment and together may ask for more than the pooler has; whichever waits
+longer than `DATABASE_POOL_TIMEOUT_SECONDS` fails and is retried.
+
+### The master channel in a burst
+
+What the bot sends to an operator's master channel keeps to limits of its own, like a
+delivery to a destination channel. They need no variable on Render.
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `MASTER_CHANNEL_INTERVAL_SECONDS` | 1 | Seconds between two messages to one master channel |
+| `MASTER_CHANNEL_MAX_PER_WINDOW` | 20 | Messages to one master channel per window (an album counts once per item) |
+| `MASTER_CHANNEL_WINDOW_SECONDS` | 60 | The window |
+| `TURN_WAIT_ON_THE_SPOT_SECONDS` | 3 | A job waits this long for a channel's turn where it is; for longer it frees its worker and comes back |
+| `TURN_RETURN_EARLY_SECONDS` | 2 | How long before a turn booked for it a job comes back (keep it below the wait on the spot) |
+| `CONVERTING_MESSAGE_MAX_WAITING` | 5 | While more of an operator's drafts than this are converting, a new one gets no "Converting…" message. 0: no such count is kept. Either way the message is left out when the channel has no turn free within a few seconds |
+| `CONVERTING_STUCK_AFTER_SECONDS` | 600 | `/tick` queues conversion again for a draft left converting this long |
+
+A draft shown for review is three messages ("Converting…", the post, the review
+summary), or two in a burst, so one master channel shows about 7 to 10 drafts a minute; an auto-published draft
+is two (the post and its result line). A draft that has to wait is given a turn of its
+own: it frees its worker, comes back for that turn, and is shown whole (its post and its
+review summary together). Turns go in the order drafts were ready, and none goes unused.
+Telegram states 20 a minute for groups; for a channel the figure
+is a cautious guess. Raise `MASTER_CHANNEL_MAX_PER_WINDOW` to try more: if Telegram
+answers 429, the bot waits as long as it says, and that costs none of a job's retries.
+
+### The listener in a burst
+
+A listener account forwards posts to the bot one at a time, `LISTENER_FORWARD_GAP_SECONDS`
+(1) apart. When Telegram asks the account to wait (FloodWait), all its forwards wait: up
+to `LISTENER_FLOOD_WAIT_MAX_SECONDS` (300) on the spot, longer in the background. A post
+still waiting after the operator's catch-up window is given up, and the operator gets one
+line saying how many. While posts wait, the log says how many once per
+`LISTENER_CHECK_SECONDS` (60): `listened posts waiting to be forwarded`.
+
+A job whose process was killed mid-run is queued again once its worker has sent no
+heartbeat for `JOBS_STALLED_AFTER_SECONDS` (30).
+
+Jobs that succeeded are deleted from the queue's tables as they finish; failed ones are
+kept. Rows of jobs that succeeded before this change stay until removed by hand
+(`DELETE FROM procrastinate_jobs WHERE status = 'succeeded'`).
+
 ## 4. Deploy the portal (Render static site)
 
 `render.yaml` has no portal yet, so create it in the dashboard:

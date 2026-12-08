@@ -200,7 +200,9 @@ longer than 30 min." The age counts from when the post was forwarded or picked u
    **Converting…** appears at once. Within a few seconds it makes way for the **draft**:
    the same text, formatting and media, with every Daraz link (shown in the text, behind
    text, or in a button) replaced by your affiliate link, at the same place, exactly as
-   it would be published. Under it comes the **review summary** (B5).
+   it would be published. Under it comes the **review summary** (B5). When many posts
+   arrive at once, such as at the start of a campaign, **Converting…** is left out and
+   the drafts appear one after another, about 7 to 10 a minute (B9).
 
 If you set **Posts you forward by hand** to *Auto-publish when clean* (B8), a clean draft
 doesn't wait for you: it is posted in the master channel and published at once, with a
@@ -445,9 +447,32 @@ In the operator chat (your chat with the bot), which now only gets alerts and no
 | `⚠ Drafts are waiting: …` | You have no master channel, the bot can't post in it, or it was made public (B2). |
 | `Your master channel is working again; skipped 3 drafts held longer than 30 min.` | Held drafts older than the catch-up window were not posted (B2). |
 | `Listener was offline about 2 h; skipped 3 posts older than 30 min.` | After a restart, some missed deal posts were older than the catch-up window and were not picked up. |
+| `Telegram slowed your listener account down; skipped 3 posts that waited more than 30 min.` | So many posts arrived at once that Telegram made your listener account wait. Posts still waiting after the catch-up window were not picked up. |
 | `Skipped 3 Daraz posts from listened channels while your Daraz connection was expired.` | While Daraz was expired (B4), listened Daraz posts were skipped instead of becoming drafts with failed links. You get this once Daraz works again. |
 
-### B9. If the bot doesn't reply
+### B9. When many posts arrive at once
+
+At the start of a campaign every listened channel posts within minutes. The drafts then
+take their turn, and three limits decide how fast they appear and go out:
+
+- **Your master channel (B2) shows about 7 to 10 drafts a minute.** Telegram limits how
+  many messages a bot may post in one channel, and each draft is two or three. The rest
+  wait their turn. **Converting…** is left out meanwhile.
+- **Each destination channel gets at most 20 posts a minute**, for the same reason. An
+  album counts once per photo.
+- **Daraz (B4) is asked for one new link every second or two**, so that your affiliate
+  account looks like a person working. A product you converted in the last week needs no
+  asking.
+
+An auto-published post (B8) is not held up by a full master channel: it goes to your
+destination channels once its links are ready, and appears in the master channel when
+there is room. Pressing a button is answered at once, however much is waiting.
+
+Two things can still keep a post from becoming a draft, and you are told of both: your
+auto-publish limit for the hour (B8) sends the rest to review, and a post that Telegram
+made your listener account wait for longer than your catch-up window (B8) is skipped.
+
+### B10. If the bot doesn't reply
 
 | Symptom | Likely cause and fix |
 | --- | --- |

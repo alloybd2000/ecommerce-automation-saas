@@ -7,11 +7,11 @@ import dataclasses
 import logging
 import uuid
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import procrastinate
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app import drafts, duplicates, master_channel, publishing, publishing_settings
@@ -32,6 +32,12 @@ from app.models import Draft, ListenedChannel
 from app.publishing_settings import ApprovalMode
 from app.telegram import tasks as telegram_tasks
 from app.telegram.client import TelegramClient, TelegramError
+from app.telegram.rate_limit import (
+    MustWait,
+    SendRateLimiter,
+    pause_within_a_turn,
+    take_turn,
+)
 from app.telegram.updates import ButtonPress, EditedPost, ForwardedContent, forwarded_content
 
 logger = logging.getLogger(__name__)
@@ -72,13 +78,17 @@ def summary_text(link_lines: list[str], *, failed_links: bool) -> str:
 
 async def send_summary(
     telegram: TelegramClient,
+    limiter: SendRateLimiter,
     chat_id: int,
     draft_id: uuid.UUID,
     link_lines: list[str],
     *,
     failed_links: bool = False,
 ) -> int:
-    """Send the summary with the review buttons. Returns its message ID."""
+    """Send the summary with the review buttons, under the draft's post. Returns its
+    message ID. Its turn in the chat was taken with the post's (`_show`), so that it
+    follows the post at once: it only keeps the pause after it."""
+    await pause_within_a_turn(limiter, chat_id)
     sent = await telegram.send_message(
         chat_id,
         summary_text(link_lines, failed_links=failed_links),
@@ -91,50 +101,111 @@ async def send_summary(
 
 # Retries follow the jobs' shared policy (app.jobs.TransientErrorRetry).
 @tasks.task(name="send_preview", pass_context=True)
-async def send_preview_job(context: procrastinate.JobContext, draft_id: str) -> None:
+async def send_preview_job(
+    context: procrastinate.JobContext, draft_id: str, turn_waits: int = 0
+) -> None:
     """Convert a draft's links and show it for review: its preview and summary the first
-    time, or both updated after a retry."""
+    time, or both updated after a retry.
+
+    What it sends to the master channel keeps to Telegram's limits, as deliveries do.
+    When the channel's turn is far off, the turn is booked, and the job lets go of its
+    worker and comes back for it (`turn_waits`: how often it has): every step is recorded
+    once done."""
     dependencies = context.additional_context
     sessionmaker: async_sessionmaker[AsyncSession] = dependencies["sessionmaker"]
     telegram: TelegramClient = dependencies["telegram"]
     settings: Settings = dependencies["settings"]
+    limiter: SendRateLimiter = dependencies["master_rate_limiter"]
+    jobs: Jobs = dependencies["jobs"]
     adapters = enabled_adapters(dependencies["merchant_http"])
     converter = Converter(
         sessionmaker,
         dependencies["vault"],
         dependencies["merchant_pacer"],
         timedelta(seconds=settings.affiliate_link_cache_seconds),
-        dependencies["jobs"],
+        jobs,
     )
     with log_context(draft_id=draft_id):
-        if not await _acknowledge(sessionmaker, telegram, uuid.UUID(draft_id)):
-            logger.info("preview skipped, draft not waiting for a preview")
-            return
-        await process_links(
-            sessionmaker,
-            uuid.UUID(draft_id),
-            adapters=adapters,
-            expander=dependencies["link_expander"],
+        try:
+            if not await _acknowledge(
+                sessionmaker,
+                telegram,
+                limiter,
+                uuid.UUID(draft_id),
+                # Back after waiting for the channel's turn: it is past "Converting…".
+                quiet=turn_waits > 0,
+                quiet_above=settings.converting_message_max_waiting,
+            ):
+                logger.info("preview skipped, draft not waiting for a preview")
+                return
+            await process_links(
+                sessionmaker,
+                uuid.UUID(draft_id),
+                adapters=adapters,
+                expander=dependencies["link_expander"],
+            )
+            await converter.convert(uuid.UUID(draft_id), adapters)
+            await _show_for_review(
+                sessionmaker,
+                telegram,
+                limiter,
+                jobs,
+                uuid.UUID(draft_id),
+                adapters,
+                limit_window=timedelta(seconds=settings.auto_publish_limit_window_seconds),
+            )
+        except MustWait as wait:
+            logger.info("master channel at its limit; back in about %.0f s", wait.seconds)
+            await jobs.defer_send_preview_after_wait(
+                uuid.UUID(draft_id), wait.seconds, turn_waits=turn_waits
+            )
+
+
+async def resume_converting(
+    sessionmaker: async_sessionmaker[AsyncSession], jobs: Jobs, *, stuck_after: timedelta
+) -> None:
+    """Queue conversion again for drafts left converting that long with nothing done to
+    them: their job failed for good, or was lost. From /tick. Harmless when the job is still queued
+    (it is not queued twice) or running (the second finds the draft done)."""
+    async with sessionmaker() as db:
+        # Marked as touched now, so a draft whose job keeps failing is tried again once
+        # per `stuck_after`, not on every tick.
+        draft_ids = list(
+            await db.scalars(
+                update(Draft)
+                .where(
+                    Draft.status == drafts.DraftStatus.CONVERTING,
+                    Draft.updated_at <= datetime.now(UTC) - stuck_after,
+                )
+                .values(updated_at=func.now())
+                .returning(Draft.id)
+            )
         )
-        await converter.convert(uuid.UUID(draft_id), adapters)
-        await _show_for_review(
-            sessionmaker,
-            telegram,
-            dependencies["jobs"],
-            uuid.UUID(draft_id),
-            adapters,
-            limit_window=timedelta(seconds=settings.auto_publish_limit_window_seconds),
-        )
+        await db.commit()
+    for draft_id in draft_ids:
+        await jobs.defer_send_preview(draft_id)
+    if draft_ids:
+        with log_context(drafts=len(draft_ids)):
+            logger.info("resumed drafts left converting")
 
 
 async def _acknowledge(
-    sessionmaker: async_sessionmaker[AsyncSession], telegram: TelegramClient, draft_id: uuid.UUID
+    sessionmaker: async_sessionmaker[AsyncSession],
+    telegram: TelegramClient,
+    limiter: SendRateLimiter,
+    draft_id: uuid.UUID,
+    *,
+    quiet: bool,
+    quiet_above: int,
 ) -> bool:
     """Show that the draft is being worked on: a "Converting…" message in the master
     channel the first time (the draft is reviewed there from then on), or the summary
     saying so (without its buttons) on a retry. Without a usable master channel nothing is
-    shown: the draft is held once it is converted. False when the draft is not waiting
-    for that."""
+    shown: the draft is held once it is converted. Nor when `quiet`, or more than `quiet_above` of
+    the operator's drafts are converting (0: never), or the channel has no turn free
+    soon: in a burst the message would only use up the channel's turns and hold the
+    draft up, and the draft is shown as soon as it is ready. False when
+    the draft is not waiting for that."""
     async with sessionmaker() as db:
         draft = await db.get(Draft, draft_id, with_for_update=True)
         if draft is None or draft.status != drafts.DraftStatus.CONVERTING:
@@ -147,7 +218,14 @@ async def _acknowledge(
                 )
         elif not draft.preview_message_ids and draft.ack_message_id is None:
             chat_id = draft.review_chat_id or await master_channel.usable_chat_id(db, draft.user_id)
-            if chat_id is None:
+            if chat_id is None or quiet or await _many_converting(db, draft.user_id, quiet_above):
+                return True
+            try:
+                # No turn is booked for it: said only while the channel has room, now or
+                # after the pause between two messages.
+                await take_turn(limiter, chat_id, patience=limiter.limits.channel_interval_seconds)
+            except MustWait:
+                logger.info("master channel busy: converting without saying so")
                 return True
             try:
                 sent = await telegram.send_message(chat_id, CONVERTING)
@@ -164,9 +242,22 @@ async def _acknowledge(
         return True
 
 
+async def _many_converting(db: AsyncSession, user_id: uuid.UUID, quiet_above: int) -> bool:
+    """Whether more than `quiet_above` of the operator's drafts are converting (0: no)."""
+    if quiet_above <= 0:
+        return False
+    converting = await db.scalar(
+        select(func.count()).where(
+            Draft.user_id == user_id, Draft.status == drafts.DraftStatus.CONVERTING
+        )
+    )
+    return (converting or 0) > quiet_above
+
+
 async def _show_for_review(
     sessionmaker: async_sessionmaker[AsyncSession],
     telegram: TelegramClient,
+    limiter: SendRateLimiter,
     jobs: Jobs,
     draft_id: uuid.UUID,
     adapters: Sequence[MerchantAdapter],
@@ -193,7 +284,14 @@ async def _show_for_review(
                 return
             try:
                 await _show(
-                    session, telegram, jobs, draft, chat_id, adapters, limit_window=limit_window
+                    session,
+                    telegram,
+                    limiter,
+                    jobs,
+                    draft,
+                    chat_id,
+                    adapters,
+                    limit_window=limit_window,
                 )
             except TelegramError as error:
                 await session.rollback()
@@ -232,6 +330,7 @@ async def _hold(session: AsyncSession, jobs: Jobs, draft: Draft) -> None:
 async def _show(
     session: AsyncSession,
     telegram: TelegramClient,
+    limiter: SendRateLimiter,
     jobs: Jobs,
     draft: Draft,
     chat_id: int,
@@ -250,6 +349,10 @@ async def _show(
     # Again: going to review after all may have rolled back the chat chosen just now.
     draft.review_chat_id = chat_id
     if not draft.preview_message_ids:
+        # The post's turn and its summary's are taken as one, so that the summary never
+        # trails its post by a queue's length.
+        messages = max(1, len(content.media)) + (1 if draft.summary_message_id is None else 0)
+        await take_turn(limiter, chat_id, messages, key=f"{draft.id}:post")
         draft.preview_message_ids = await drafts.send_post(telegram, chat_id, content)
         draft.publishable_content = content.to_json()
         await session.commit()
@@ -270,7 +373,12 @@ async def _show(
         draft.summary_message_id = None
     if draft.summary_message_id is None:
         draft.summary_message_id = await send_summary(
-            telegram, chat_id, draft.id, lines, failed_links=failed
+            telegram,
+            limiter,
+            chat_id,
+            draft.id,
+            lines,
+            failed_links=failed,
         )
         await session.commit()
         await session.refresh(draft, with_for_update=True)
