@@ -254,9 +254,38 @@ async def test_a_full_master_channel_does_not_hold_up_an_auto_published_draft(
     await asyncio.sleep(3.6)
     await run_jobs()
 
-    # "Converting…" and the post take the master channel's two turns; the result line
-    # waits for the next, and the destination channels don't wait for it.
+    # "Converting…" takes one of the master channel's two turns. The post and its result
+    # line go together, so they wait for the next two, and the destination channels
+    # don't wait for them.
     assert published_at_once == sorted(DESTINATIONS)
-    assert shown_at_once == 1
+    assert shown_at_once == 0
     post, result = in_master_channel(fake_telegram)
     assert result["text"].startswith("✅ Auto-published")
+
+
+@pytest.mark.settings(master_channel_max_per_window=4, master_channel_window_seconds=3.5)
+async def test_drafts_waiting_for_the_master_channel_are_shown_whole_and_in_turn(
+    log_in: LogIn, send_update: Webhook, run_jobs: RunJobs, fake_telegram: FakeTelegram
+) -> None:
+    await log_in(OPERATOR_TELEGRAM_ID)
+    await forward(send_update, posts=3)
+
+    await run_jobs()
+    shown_at_once = len(fake_telegram.review_summaries())
+    for _ in range(12):
+        if len(fake_telegram.review_summaries()) == 3:
+            break
+        await asyncio.sleep(1.0)
+        await run_jobs()
+
+    # The first draft's three messages and the second's "Converting…" fill the window.
+    # The third says nothing while it converts: the channel has no turn free soon.
+    assert shown_at_once == 1
+    assert len(converting_messages(fake_telegram)) == 2
+    # Each draft that waited is shown whole at its turn: its post, and its review summary
+    # right under it, never another draft's message in between.
+    shown = [r for r in sent_to_master(fake_telegram) if r.payload.get("text") != "Converting…"]
+    posts = [r.payload["text"].split("\n")[0] for r in shown[0::2]]
+    assert posts == ["Deal 0", "Deal 1", "Deal 2"]
+    assert all("reply_markup" in r.payload for r in shown[1::2])
+    assert len(shown) == 6
